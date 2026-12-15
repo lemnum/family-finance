@@ -12,4 +12,4 @@ spring:
 
 logging:
   level:
-    com.familyfinance: DEBUG
+    io.github.lemnum.finance: DEBUG

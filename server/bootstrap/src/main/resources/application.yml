@@ -22,9 +22,9 @@ spring:
     validate-on-migrate: true
 
 mybatis-plus:
-  # Mapper 接口在 com.familyfinance.infrastructure.persistence.mapper，XML 放 resources/mapper
+  # Mapper 接口在 io.github.lemnum.finance.infrastructure.persistence.mapper，XML 放 resources/mapper
   mapper-locations: classpath*:/mapper/**/*.xml
-  type-aliases-package: com.familyfinance.infrastructure.persistence.entity
+  type-aliases-package: io.github.lemnum.finance.infrastructure.persistence.entity
   configuration:
     map-underscore-to-camel-case: true
   global-config:
@@ -35,4 +35,4 @@ mybatis-plus:
 
 logging:
   level:
-    com.familyfinance: DEBUG
+    io.github.lemnum.finance: DEBUG

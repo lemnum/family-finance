@@ -42,7 +42,7 @@ kotlin {
 }
 
 android {
-    namespace = "com.familyfinance.client.ui.feature.ledger"
+    namespace = "io.github.lemnum.finance.client.ui.feature.ledger"
     compileSdk = libs.versions.compileSdk.get().toInt()
 
     defaultConfig {

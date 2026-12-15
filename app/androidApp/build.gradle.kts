@@ -4,11 +4,11 @@ plugins {
 }
 
 android {
-    namespace = "com.familyfinance.android"
+    namespace = "io.github.lemnum.finance.android"
     compileSdk = libs.versions.compileSdk.get().toInt()
 
     defaultConfig {
-        applicationId = "com.familyfinance.app"
+        applicationId = "io.github.lemnum.finance"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
         versionCode = 1

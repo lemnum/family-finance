@@ -41,7 +41,7 @@ kotlin {
 }
 
 android {
-    namespace = "com.familyfinance.client.impl.mock"
+    namespace = "io.github.lemnum.finance.client.impl.mock"
     compileSdk = libs.versions.compileSdk.get().toInt()
 
     defaultConfig {

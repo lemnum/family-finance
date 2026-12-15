@@ -42,7 +42,7 @@ kotlin {
 }
 
 android {
-    namespace = "com.familyfinance.client.ui.theme"
+    namespace = "io.github.lemnum.finance.client.ui.theme"
     compileSdk = libs.versions.compileSdk.get().toInt()
 
     defaultConfig {

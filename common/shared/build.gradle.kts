@@ -44,7 +44,7 @@ kotlin {
 }
 
 android {
-    namespace = "com.familyfinance.common.shared"
+    namespace = "io.github.lemnum.finance.common.shared"
     compileSdk = libs.versions.compileSdk.get().toInt()
 
     defaultConfig {

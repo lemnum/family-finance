@@ -41,7 +41,7 @@ kotlin {
 }
 
 android {
-    namespace = "com.familyfinance.client.ui.navigation"
+    namespace = "io.github.lemnum.finance.client.ui.navigation"
     compileSdk = libs.versions.compileSdk.get().toInt()
 
     defaultConfig {

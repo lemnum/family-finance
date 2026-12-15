@@ -41,7 +41,7 @@ kotlin {
 }
 
 android {
-    namespace = "com.familyfinance.client.contract.data"
+    namespace = "io.github.lemnum.finance.client.contract.data"
     compileSdk = libs.versions.compileSdk.get().toInt()
 
     defaultConfig {

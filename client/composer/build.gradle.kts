@@ -44,7 +44,7 @@ kotlin {
 }
 
 android {
-    namespace = "com.familyfinance.client.composer"
+    namespace = "io.github.lemnum.finance.client.composer"
     compileSdk = libs.versions.compileSdk.get().toInt()
 
     defaultConfig {
