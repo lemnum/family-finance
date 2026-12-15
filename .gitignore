@@ -1,0 +1,28 @@
+# 构建产物
+.gradle/
+build/
+out/
+!gradle/wrapper/gradle-wrapper.jar
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# 本地与过程文件
+ai_agents/
+.workbuddy/
+
+# 环境变量与凭据（永不入库）
+*.env
+!*.env.example
+**/local.env
+
+# SQLite 运行时
+*.db-shm
+*.db-wal
+server/bootstrap/data/
+
+# 系统
+.DS_Store
+Thumbs.db
