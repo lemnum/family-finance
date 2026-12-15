@@ -1,24 +1,65 @@
-# family-finance
+# 家庭记账 · 跨端与后端
 
-家庭记账小程序的服务端。对 `miniprogram/` 提供 HTTP API，负责账目、分类、预算、成员与统计报表。
+一个仓库装两件事：**Kuikly 跨端客户端**（`app/` + `client/` + `common/`）和 **Spring Boot 后端**（`server/`）。
+目录分层对齐 `app / client / common / server` 四层单向依赖，版本集中在 `gradle/libs.versions.toml`。
 
-## 技术栈
+> 原生微信小程序是**另一个独立仓库**：`../miniprogram`。本仓库不含小程序前端代码。
 
-- Java 21
-- Spring Boot 4.2.0
-- SQLite（运行时单文件数据库）
+## 目录结构
 
-## 目录约定
+```
+family-finance/
+├── app/                         各平台宿主壳工程
+│   ├── androidApp/              Gradle 模块，Android 宿主
+│   ├── h5App/                   Gradle 模块，H5 宿主
+│   ├── miniApp/                 Gradle 模块，Kuikly 小程序宿主（dist 为壳工程）
+│   ├── iosApp/                  Xcode 工程（需 macOS）
+│   ├── ohosApp/                 DevEco 工程（需 DevEco Studio）
+│   └── macApp/                  Xcode 工程（需 macOS）
+├── client/                      Kuikly 客户端
+│   ├── composer/                依赖组装（选哪个 impl-data 实现）
+│   ├── contract/data|all/       客户端数据契约与聚合出口
+│   ├── impl-data/network|mock/  契约实现：Ktor 网络 / 内存 mock
+│   └── ui/                      app（根页面 + 全部 @Page）/ components / navigation / theme / feature:ledger
+├── common/                      跨端共享，客户端与服务端共用
+│   ├── domain/                  领域模型（纯 Kotlin，不依赖任何模块）
+│   ├── api/                     对外 HTTP 契约与 DTO
+│   ├── business/                业务规则
+│   ├── foundation/              常量与基础工具（AppConfig）
+│   └── shared/                  通用能力
+├── server/                      Spring Boot 后端（Java 21，四层）
+│   ├── bootstrap/               启动类、application.yml、集成测试
+│   ├── adaptor/                 Controller（HTTP 入站适配）
+│   ├── application/             用例与端口定义
+│   └── infrastructure/          持久化与外部服务实现
+├── home/                        首页静态站（发布到 GitHub Pages）
+├── docs/                        设计文档、API 契约
+├── .github/workflows/           CI：首页发布
+├── ai_agents/                   非项目文件（已 gitignore）
+├── gradle/libs.versions.toml    版本唯一来源
+└── settings.gradle.kts
+```
 
-- `server/` —— 后端模块（源码、构建、 migrations）
-- `docs/` —— 随仓库分发的设计文档（表结构、接口契约等）
-- 过程文件一律放工作区 `../ai_agents/`，不进本仓库
+依赖方向：`app:* → client:* → common:* ← server:*`。细节见 `AGENTS.md` 与 `docs/dev/architecture.md`。
 
-## 开发
+## 环境要求
+
+- **JDK 21**（后端 Java 21；Kuikly / AGP 8.7 在 JDK 21 下已验证可构建）
+- Android SDK：compileSdk 34、build-tools 34
+- Node.js 18+（H5 / 小程序打包）
+- iOS / 鸿蒙 / macOS 需各自原生工具链
+
+## 常用命令
 
 ```bash
-# 编译与测试（构建口径见工作区 ai_agents/README.md）
-# 启动后由小程序通过 HTTP API 访问
+# 后端启动（http://localhost:8080/api/health）
+./gradlew :server:bootstrap:bootRun
+
+# 后端测试
+./gradlew :server:bootstrap:test
+
+# 鸿蒙 Kotlin 产物同步到宿主工程
+./gradlew -c settings.ohos.gradle.kts :client:ui:app:copyOhosArtifacts
 ```
 
 ## 协议

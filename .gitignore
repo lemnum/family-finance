@@ -1,28 +1,62 @@
-# 构建产物
+# Gradle
 .gradle/
 build/
-out/
 !gradle/wrapper/gradle-wrapper.jar
+local.properties
 
 # IDE
 .idea/
 *.iml
 .vscode/
+captures/
 
-# 本地与过程文件
+# Kotlin
+.kotlin/
+
+# 原生工程产物
+out/
+app/iosApp/Pods/
+app/iosApp/*.xcworkspace/xcuserdata/
+app/iosApp/**/xcuserdata/
+app/ohosApp/**/build/
+app/ohosApp/**/oh_modules/
+app/ohosApp/.hvigor/
+app/ohosApp/.idea/
+app/ohosApp/oh-package-lock.json5
+app/ohosApp/hvigor/node_modules/
+app/ohosApp/hvigor/package-lock.json
+app/ohosApp/hvigor/npm-install.log
+app/ohosApp/entry/.cxx/
+app/macApp/**/xcuserdata/
+
+# 鸿蒙 Kotlin 产物（由 :client:ui:app:copyOhosArtifacts 生成，不入库）
+app/ohosApp/entry/libs/
+app/ohosApp/entry/src/main/cpp/thirdparty/
+
+# 非项目文件
 ai_agents/
 .workbuddy/
 
-# 环境变量与凭据（永不入库）
+# 线上环境变量（AppID / AppSecret / 云厂商密钥）只放服务器，永不入库
+app.env
 *.env
 !*.env.example
-**/local.env
-
-# SQLite 运行时
-*.db-shm
-*.db-wal
-server/bootstrap/data/
 
 # 系统
 .DS_Store
 Thumbs.db
+
+# 小程序构建产物（由 syncBundleToDist 生成）
+app/miniApp/dist/lib/
+
+# SQLite 运行时库与 WAL 文件（本地启动会在工作目录下生成）
+server/bootstrap/data/
+*.db-shm
+*.db-wal
+
+# 临时构建/测试日志（跑全量测试与部署脚本时会产生，不进仓库）
+.t.log
+*.t.log
+
+# 部署环境实值（主机/域名/服务器目录），只在本地或服务器上存在
+**/local.env

@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "家庭记账鸿蒙宿主"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "家庭记账"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "家庭记账"
+    }
+  ]
+}

@@ -1,0 +1,38 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: family-finance-server
+  datasource:
+    # 运行时是 SQLite 单文件库。PRAGMA 写进 JDBC URL（sqlite-jdbc 每次建连执行）：
+    #   WAL 读写不互斥、busy_timeout 等 5s、foreign_keys 关闭（引用完整性由应用层保证）
+    url: jdbc:sqlite:${DB_PATH:./data/family-finance.db}?journal_mode=WAL&busy_timeout=5000&synchronous=NORMAL&foreign_keys=false
+    driver-class-name: org.sqlite.JDBC
+    hikari:
+      # SQLite 只有一个写者，池收到 1，应用内写事务天然串行
+      maximum-pool-size: 1
+      minimum-idle: 1
+      connection-timeout: 3000
+  flyway:
+    enabled: true
+    # 建表脚本唯一来源：infrastructure/src/main/resources/db/migration
+    locations: classpath:db/migration
+    baseline-on-migrate: false
+    validate-on-migrate: true
+
+mybatis-plus:
+  # Mapper 接口在 com.familyfinance.infrastructure.persistence.mapper，XML 放 resources/mapper
+  mapper-locations: classpath*:/mapper/**/*.xml
+  type-aliases-package: com.familyfinance.infrastructure.persistence.entity
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    banner: false
+    db-config:
+      # SQLite 用 INTEGER PRIMARY KEY AUTOINCREMENT，主键交给库生成
+      id-type: auto
+
+logging:
+  level:
+    com.familyfinance: DEBUG
