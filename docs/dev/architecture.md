@@ -15,6 +15,8 @@ Kuikly 客户端 + Spring Boot 服务端，共享 `common` 层。
 | 目标平台 | `android` / `js(browser)` / `ios*` / `macos*`，鸿蒙走 `ohosArm64` 独立构建链 |
 | 构建 | Gradle Wrapper 8.14.3，AGP 8.7.3 |
 
+> **当前阶段（V1）**：前端首期只实现独立小程序（`../miniprogram/`），已含登录、建账、首页汇总/待办、记账、明细骨架。本仓库的 `client/*`、`common:api`、`common:business`、`app/*` 本期不实现，后续按 `docs/api/` 的 HTTP/JSON 契约迁移。服务端已按 `docs/domain/domain-model.md` 与 `docs/api/` 实现全部 94 个接口：`server:application`（domain 值对象/规则 + usecase）、`server:adaptor`（Controller + AuthFilter + 统一异常）、`server:infrastructure`（`SqlGateway` JDBC 实现 + 管理员自举 Runner）。
+
 ## 2. 顶层目录
 
 | 目录 | 职责 | 边界约束 |

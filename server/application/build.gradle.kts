@@ -19,6 +19,9 @@ dependencies {
     implementation(project(":common:domain"))
     implementation(project(":common:api"))
 
+    // JSON 序列化/解析（hash 规范内容、tag 快照、事件 before/after）
+    implementation("tools.jackson.core:jackson-databind")
+
     testImplementation(libs.spring.boot.starter.test)
     testRuntimeOnly(libs.junit.platform.launcher)
 }

@@ -33,6 +33,21 @@ mybatis-plus:
       # SQLite 用 INTEGER PRIMARY KEY AUTOINCREMENT，主键交给库生成
       id-type: auto
 
+# 短信通道：log=只打日志（本地默认）；aliyun=阿里云号码认证服务短信认证。
+# 密钥变量名与 daily 一致，线上可直接复用同一份环境变量（见 docs/dev/sms.md）。
+sms:
+  provider: ${SMS_PROVIDER:log}
+  code-ttl-seconds: ${SMS_CODE_TTL_SECONDS:300}
+  aliyun:
+    access-key-id: ${ALIYUN_SMS_ACCESS_KEY_ID:}
+    access-key-secret: ${ALIYUN_SMS_ACCESS_KEY_SECRET:}
+    sign-name: ${ALIYUN_SMS_SIGN_NAME:}
+    # 签名名含中文时用 UTF-8 base64（优先于 sign-name）
+    sign-name-b64: ${ALIYUN_SMS_SIGN_NAME_B64:}
+    template-code: ${ALIYUN_SMS_TEMPLATE_CODE:}
+    endpoint: ${ALIYUN_SMS_ENDPOINT:dypnsapi.aliyuncs.com}
+    timeout-ms: ${ALIYUN_SMS_TIMEOUT_MS:3000}
+
 logging:
   level:
     io.github.lemnum.finance: DEBUG
