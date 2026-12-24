@@ -718,6 +718,7 @@ BEGIN SELECT RAISE(ABORT, 'record is append-only'); END;
 | perm_code | 名称 | 默认授予 |
 |---|---|---|
 | `ledger.create` | 创建账本 | `ROLE_NORMAL`、`ROLE_ADMIN` |
+| `admin.overview` | 查看管理端概览 | `ROLE_ADMIN`（V4 迁移补） |
 | `user.view` | 查看用户 | `ROLE_ADMIN` |
 | `user.disable` | 禁用/启用用户 | `ROLE_ADMIN` |
 | `user.role.assign` | 分配系统角色 | `ROLE_ADMIN` |
@@ -802,6 +803,7 @@ BEGIN SELECT RAISE(ABORT, 'record is append-only'); END;
 | `updated_at` | INTEGER NOT NULL | |
 
 - 种子键：`registration_open=false`、`registration_invite_channels=code`、`registration_invite_ttl_hours=24`、`registration_invite_max_uses=1`、`sms_interval_seconds=60`、`sms_daily_per_phone=5`、`sms_hourly_per_ip=10`、`sms_daily_total_alert=500`。
+  - V4 迁移把既有库的 `registration_invite_channels` 由 `code` 更新为 `code,phone`（手机号邀请默认开放）；应用侧配置缺省值也按 `code,phone` 处理。
 
 **`sys_admin_log`**（平台侧管理员操作审计，append-only）
 

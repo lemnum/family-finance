@@ -6,6 +6,8 @@ import io.github.lemnum.finance.application.domain.Core;
 import io.github.lemnum.finance.application.domain.JsonUtil;
 import io.github.lemnum.finance.application.domain.Rows;
 import io.github.lemnum.finance.application.port.SqlGateway;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -58,6 +60,28 @@ public class AdminService {
         out.put("page", page);
         out.put("size", size);
         out.put("hasMore", page * size < total);
+        return out;
+    }
+
+    // ---------------- 概览 ----------------
+
+    /** 管理员专区首页概览：用户 / 账本 / 今日短信 / 可用邀请。「今天」按服务器时区自然日算。 */
+    public Map<String, Object> overview(String operatorId) {
+        access.requireSystem(operatorId, "admin.overview");
+        ZoneId zone = ZoneId.systemDefault();
+        long sinceToday = LocalDate.now(zone).atStartOfDay(zone).toInstant().toEpochMilli();
+        long now = Core.now();
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("userCount", db.count("SELECT COUNT(*) FROM sys_user WHERE deleted_seq=0"));
+        out.put("activeUserCount", db.count("SELECT COUNT(*) FROM sys_user WHERE deleted_seq=0 AND status='active'"));
+        out.put("disabledUserCount", db.count("SELECT COUNT(*) FROM sys_user WHERE deleted_seq=0 AND status='disabled'"));
+        out.put("todayNewUsers", db.count("SELECT COUNT(*) FROM sys_user WHERE deleted_seq=0 AND registered_at>=?", sinceToday));
+        out.put("ledgerCount", db.count("SELECT COUNT(*) FROM ledger"));
+        out.put("ledgerMemberCount", db.count("SELECT COUNT(*) FROM ledger_member WHERE deleted_seq=0 AND status='active'"));
+        out.put("todaySmsCount", db.count("SELECT COUNT(*) FROM sms_send_log WHERE result='ok' AND created_at>=?", sinceToday));
+        out.put("usableInviteCount", db.count(
+                "SELECT COUNT(*) FROM registration_invite WHERE deleted_seq=0 AND status='pending' AND expire_at>? AND used_count<max_uses",
+                now));
         return out;
     }
 
@@ -370,6 +394,7 @@ public class AdminService {
         v.put("remainingUses", Math.max(0, max - used));
         v.put("status", Rows.str(r, "status"));
         v.put("expired", expireAt <= now);
+        v.put("usable", "pending".equals(Rows.str(r, "status")) && expireAt > now && used < max);
         v.put("expireAt", expireAt);
         v.put("createdByUserId", Rows.str(r, "created_by_user_id"));
         v.put("createdAt", Rows.lng(r, "created_at"));
@@ -413,7 +438,7 @@ public class AdminService {
         String channel = b.optStr("channel");
         if (channel == null) throw ApiException.of(1001, "channel 不能为空");
         String channels = db.str("SELECT config_value FROM system_config WHERE config_key='registration_invite_channels'");
-        if (channels == null) channels = "code";
+        if (channels == null || channels.isBlank()) channels = "code,phone";
         Set<String> allowed = new LinkedHashSet<>();
         for (String c : channels.split(",")) allowed.add(c.trim());
         if (!allowed.contains(channel)) throw ApiException.of(1030, "该邀请方式暂未开放");
@@ -505,8 +530,9 @@ public class AdminService {
             v.put("targetType", Rows.str(r, "target_type"));
             v.put("targetId", Rows.str(r, "target_id"));
             v.put("action", Rows.str(r, "action"));
-            v.put("before", JsonUtil.parseMap(Rows.str(r, "before_json")));
-            v.put("after", JsonUtil.parseMap(Rows.str(r, "after_json")));
+            // before/after 里既可能是对象（改配置、改状态），也可能是数组（改角色），统一按通用 JSON 解析
+            v.put("before", JsonUtil.parse(Rows.str(r, "before_json")));
+            v.put("after", JsonUtil.parse(Rows.str(r, "after_json")));
             v.put("requestId", Rows.str(r, "request_id"));
             v.put("createdAt", Rows.lng(r, "created_at"));
             items.add(v);

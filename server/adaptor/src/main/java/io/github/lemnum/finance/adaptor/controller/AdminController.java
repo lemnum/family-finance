@@ -14,6 +14,11 @@ public class AdminController {
         this.admin = admin;
     }
 
+    @GetMapping("/overview")
+    public ApiResponse<Object> overview(@RequestAttribute("uid") String uid) {
+        return ApiResponse.ok(admin.overview(uid));
+    }
+
     @GetMapping("/users")
     public ApiResponse<Object> listUsers(@RequestAttribute("uid") String uid, @RequestParam Map<String, String> params) {
         return ApiResponse.ok(admin.listUsers(uid, params));

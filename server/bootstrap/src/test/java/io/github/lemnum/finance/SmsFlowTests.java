@@ -28,6 +28,8 @@ class SmsFlowTests {
 
     @Test
     void 本地log通道发送成功并记账() {
+        // 先拿票据（此时 registration_open 仍为 false，静默登录只发 ticket）
+        String ticket = String.valueOf(auth.loginSilent(Map.of("code", "dev:sms-user-1")).get("ticket"));
         // 放开注册，让未注册手机号也能发登录验证码
         jdbc.update("UPDATE system_config SET config_value='true' WHERE config_key='registration_open'");
 
@@ -43,6 +45,7 @@ class SmsFlowTests {
         Map<String, Object> out = auth.smsSend(Map.of(
                 "phone", phone,
                 "scene", "login",
+                "ticket", ticket,
                 "captchaId", String.valueOf(captcha.get("captchaId")),
                 "captchaCode", captchaCode), "127.0.0.1");
 

@@ -412,11 +412,17 @@ class ApiFlowTests {
         assertThat(num(verify.get("headSeq"))).isGreaterThanOrEqualTo(15);
 
         // ---------- 11. 普通用户：注册邀请 → 账本邀请（审计者只读）→ 归档只读 ----------
+        Map<String, Object> silentForInvite = okMap("POST", "/api/auth/login/silent",
+                body("code", "dev:flow-user-1"), null);
+        assertThat(silentForInvite.get("needInvite")).isEqualTo(true);
+        String inviteTicket = str(silentForInvite.get("ticket"));
+        assertThat(inviteTicket).isNotBlank();
         Map<String, Object> regInvite = okMap("POST", "/api/admin/registration-invites",
                 body("channel", "code", "targetValue", null, "ttlHours", 24, "maxUses", 1), admin);
         String inviteCode = str(regInvite.get("code"));
         assertThat(inviteCode).hasSize(8);
-        Map<String, Object> redeemed = okMap("POST", "/api/auth/invite/redeem", body("code", inviteCode), null);
+        Map<String, Object> redeemed = okMap("POST", "/api/auth/invite/redeem",
+                body("code", inviteCode, "ticket", inviteTicket), null);
         String userToken = str(redeemed.get("token"));
         String username2 = str(map(redeemed.get("me")).get("username"));
         assertThat(username2).isNotBlank();
@@ -443,15 +449,31 @@ class ApiFlowTests {
                 body("businessType", "expense", "amount", 100, "businessDate", today,
                         "categoryId", meals, "fromAccountId", acctBank), admin, 403, 3008);
 
-        // ---------- 12. 管理端配置 / 角色模板 / 系统日志 ----------
+        // ---------- 12. 管理端概览 / 配置 / 角色模板 / 系统日志 ----------
+        Map<String, Object> overview = okMap("GET", "/api/admin/overview", null, admin);
+        assertThat(num(overview.get("userCount"))).isGreaterThanOrEqualTo(2);
+        assertThat(num(overview.get("ledgerCount"))).isGreaterThanOrEqualTo(2);
+        assertThat(num(overview.get("todaySmsCount"))).isGreaterThanOrEqualTo(0);
+        assertThat(num(overview.get("usableInviteCount"))).isGreaterThanOrEqualTo(0);
         List<Map<String, Object>> cfg = okList("GET", "/api/admin/config", null, admin);
         assertThat(cfg).anyMatch(c -> "sms_interval_seconds".equals(c.get("key")));
+        Map<String, Object> channelsCfg = cfg.stream().filter(c -> "registration_invite_channels".equals(c.get("key")))
+                .findFirst().orElseThrow();
+        assertThat(str(channelsCfg.get("value"))).contains("phone");
         Map<String, Object> updated = okMap("PUT", "/api/admin/config/sms_daily_per_phone",
                 body("value", "6"), admin);
         assertThat(str(updated.get("value"))).isEqualTo("6");
         Map<String, Object> roleTpl = okMap("GET", "/api/admin/ledger-role-templates", null, admin);
         assertThat(mapList(roleTpl.get("roles"))).hasSize(2);
+        // 改角色会记一条前后值是数组的日志（before/after 既可能是对象也可能是数组，解析不能只认对象）
+        Map<String, Object> userList = okMap("GET", "/api/admin/users?size=100", null, admin);
+        Map<String, Object> targets = mapList(userList.get("items")).stream()
+                .filter(u -> username2.equals(u.get("username"))).findFirst().orElseThrow();
+        okMap("PUT", "/api/admin/users/" + targets.get("id") + "/roles",
+                body("roleCodes", List.of("ROLE_ADMIN", "ROLE_NORMAL")), admin);
         Map<String, Object> logs = okMap("GET", "/api/admin/admin-logs?size=100", null, admin);
         assertThat(mapList(logs.get("items")).stream().anyMatch(l -> "config.write".equals(l.get("action")))).isTrue();
+        assertThat(mapList(logs.get("items")).stream().anyMatch(l -> "user.role.update".equals(l.get("action"))
+                && l.get("before") instanceof List && l.get("after") instanceof List)).isTrue();
     }
 }

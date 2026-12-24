@@ -1,12 +1,13 @@
 # API · admin（平台管理端）
 
-> 总则见 [README.md](README.md)。本文件 13 个接口，全部要求 **登录 + `scope='system'` 权限点**（`is_super` 短路）。
+> 总则见 [README.md](README.md)。本文件 14 个接口，全部要求 **登录 + `scope='system'` 权限点**（`is_super` 短路）。
 > 所有写操作写 `sys_admin_log`（append-only）。平台管理员**不因此获得任何账本权限**。
 
 ## 0. 权限点对照
 
 | 能力 | 权限点 | 说明 |
 |---|---|---|
+| 查看概览 | `admin.overview` | 管理端首页数字（用户 / 账本 / 今日短信 / 可用邀请） |
 | 查用户 | `user.view` | 列表 / 详情 |
 | 启停账号 | `user.disable` | `active ↔ disabled` |
 | 角色分配 | `user.role.assign` | 全量替换系统角色 |
@@ -31,11 +32,27 @@
 
 **`AdminConfigItem`**：`{ "key": "registration_open", "value": "false", "valueType": "bool", "remark": "...", "updatedByUserId": null, "updatedAt": 1766121600000, "editableBy": ["config.registration.write"] }`
 
-**`RegistrationInviteView`**：`{ "id", "code", "channel": "code", "targetValue": null, "maxUses": 1, "usedCount": 0, "remainingUses": 1, "status": "pending", "expired": false, "expireAt": 1766208000000, "createdByUserId": "01J...", "createdAt": 1766121600000 }`
+**`RegistrationInviteView`**：`{ "id", "code", "channel": "code", "targetValue": null, "maxUses": 1, "usedCount": 0, "remainingUses": 1, "status": "pending", "expired": false, "usable": true, "expireAt": 1766208000000, "createdByUserId": "01J...", "createdAt": 1766121600000 }`（`expired` / `usable` 由服务端现算：`usable = status='pending' && expireAt > now && usedCount < maxUses`，前端据此决定是否画「撤销」）
 
-**`AdminLogView`**：`{ "id", "operatorUserId", "targetType", "targetId", "action", "before": {}, "after": {}, "requestId": null, "createdAt" }`（`before/after` 为 JSON 对象，可能为 null）
+**`AdminLogView`**：`{ "id", "operatorUserId", "targetType", "targetId", "action", "before": {}, "after": {}, "requestId": null, "createdAt" }`（`before/after` 为任意 JSON：改状态 / 改配置为对象，改角色为角色码数组，可能为 null）
 
 **`RoleTemplateView`**：`{ "roleCode": "maintainer", "roleName": "维护者", "isBuiltin": true, "sortOrder": 10, "permissions": [{ "permCode": "record.write", "allow": true }] }`（只含 8 个可开关项）
+
+---
+
+## 1.5 概览
+
+### 1.5.1 `GET /api/admin/overview`
+
+- 权限：`系统: admin.overview`
+- 响应：
+  ```json
+  { "userCount": 12, "activeUserCount": 11, "disabledUserCount": 1, "todayNewUsers": 2,
+    "ledgerCount": 5, "ledgerMemberCount": 9, "todaySmsCount": 7, "usableInviteCount": 3 }
+  ```
+- 规则：「今日」按服务器时区自然日计算；`todaySmsCount` 只统计 `sms_send_log.result='ok'`；
+  `usableInviteCount` 统计未撤销、未过期、未用完的注册邀请；不做写操作、不写审计。
+- 管理端首页只调这一个接口，五个二级页才各自调对应列表接口。
 
 ---
 
@@ -127,7 +144,7 @@
 
 - 权限：`系统: invite.manage`
 - 查询：`status?`（`pending|revoked|all`，默认 `all`）、`channel?`、`page`、`size`
-- 响应：`Page<RegistrationInviteView>`；按 `createdAt DESC`；`expired = expireAt <= now`（现算，不落库）。
+- 响应：`Page<RegistrationInviteView>`；按 `createdAt DESC`；`expired = expireAt <= now`、`usable` 均现算，不落库。
 
 ### 4.2 `POST /api/admin/registration-invites`
 
@@ -135,7 +152,7 @@
 - 请求：`{ "channel": "code", "targetValue": null, "ttlHours": 24, "maxUses": 1 }`
 - 响应：`RegistrationInviteView`（201 语义仍返回 `200` + 包装）
 - 错误 / 规则：
-  - `channel` 不在 `registration_invite_channels` 配置内 → `1030`「该邀请方式暂未开放」；
+  - `channel` 不在 `registration_invite_channels` 配置内 → `1030`「该邀请方式暂未开放」（配置缺省按 `code,phone`；V4 迁移把线上默认值由 `code` 补成 `code,phone`）；
   - `channel='phone'` 时 `targetValue` 必填且为 11 位手机号（否则 `1017`）；`channel='code'` 时 `targetValue` 必须为空（否则 `1030`）；
   - `ttlHours` 缺省读配置 `registration_invite_ttl_hours`，范围 1–720；`maxUses` 缺省读配置，范围 1–50（越界 `1001`）；
   - 生成 8 位邀请码（字符集 `23456789ABCDEFGHJKMNPQRSTUVWXYZ`，无 `0O1IL`；撞唯一键重试 ≤5）；`status='pending'`；
