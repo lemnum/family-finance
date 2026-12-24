@@ -12,7 +12,7 @@
 - 频控（读 `system_config`）：同号 60s 1 条、同号 24h ≤5、同 IP 1h ≤10、全站日 ≤500 告警。
 - 密码登录节流（进程内，单实例前提）：按用户名 **5 次失败 / 5 分钟**、按 IP **20 次失败 / 1 小时**；只记失败，成功清空用户名计数；超限 `429/6004`。
 - 新用户默认：`username = user_` + 8 位随机数字（冲突重试 ≤3 次），`nickname = ""`，`status='active'`，`register_source='invite'`（或注册开关开启时的 `'self'`），系统角色 `ROLE_NORMAL`。
-- 图形验证按 `captchaId + captchaCode` 校验；`captchaId` 5 分钟有效、一次作废。
+- 图形验证按 `captchaId + captchaCode` 校验；`captchaId` 5 分钟有效、**校验通过后保留到过期可重复使用**（重发短信不必换图，前端只在手点图片时刷新）；**输错一次即作废**。
 - **登录票据 ticket**：静默登录未命中账号时签发（`login_session`，10 分钟有效，一次性）；`sms/send`、`login/sms`、`invite/redeem` 必带，`login/password` 可选携带（携带时按换绑语义绑定当前微信）。
 - **换绑语义（`replaceWechatAtLogin`）**：登录顺带绑定当前微信时，先查该微信/unionid 是否已属于**别的账号**（是 → `409/5013`「这个微信已经绑定了其他账号」，整次登录失败）；通过后退役该账号旧的 `miniapp` / `wechat_union` 凭证、写入新凭证、`token_version + 1`（旧微信会话立即失效）。
 
@@ -47,7 +47,7 @@
 
 - 鉴权：公开。
 - 响应：`{ "captchaId": "01J...", "image": "data:image/svg+xml;base64,...", "expiresInSec": 300 }`
-- 规则：进程内存储（`CaptchaStore`）；5 分钟过期；校验一次即作废。
+- 规则：进程内存储（`CaptchaStore`）；5 分钟过期；校验通过后保留到过期（可重复用于 `sms/send`），输错一次即作废。
 
 ### 2.2 `POST /api/auth/sms/send`
 

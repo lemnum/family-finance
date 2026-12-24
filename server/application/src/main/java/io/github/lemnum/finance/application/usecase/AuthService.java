@@ -88,10 +88,15 @@ public class AuthService {
         return out;
     }
 
+    /**
+     * 校验图形验证码：5 分钟内有效，输错一次即作废（防同一张图被反复试）；
+     * 校验通过后保留到过期，同一张图可重复用于重发短信（前端不再自动换图，只有手点图片才刷新）。
+     */
     private void verifyCaptcha(String captchaId, String captchaCode) {
         if (captchaId == null || captchaCode == null) throw ApiException.of(2007, "图形验证码错误或已过期");
-        CaptchaEntry e = captchaStore.remove(captchaId);
+        CaptchaEntry e = captchaStore.get(captchaId);
         if (e == null || e.expireAt < Core.now() || !e.code.equalsIgnoreCase(captchaCode.trim())) {
+            captchaStore.remove(captchaId);
             throw ApiException.of(2007, "图形验证码错误或已过期");
         }
     }

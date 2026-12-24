@@ -145,6 +145,41 @@ class AuthInviteRulesTests {
     }
 
     @Test
+    void 图形验证码校验通过后可复用_输错一次即作废() {
+        String phone1 = "13800005555";
+        String phone2 = "13800006666";
+        adminService.createRegInvite("u_rule_admin", body(
+                "channel", "phone", "targetValue", phone1, "ttlHours", 24, "maxUses", 1));
+        adminService.createRegInvite("u_rule_admin", body(
+                "channel", "phone", "targetValue", phone2, "ttlHours", 24, "maxUses", 1));
+        Map<String, Object> c = captchaPair();
+
+        // 第一次：校验通过并成功发码
+        Map<String, Object> sent1 = auth.smsSend(Map.of(
+                "phone", phone1, "scene", "login", "ticket", token(),
+                "captchaId", c.get("captchaId"), "captchaCode", c.get("captchaCode")), "127.0.0.1");
+        assertThat(sent1.get("sent")).isEqualTo(true);
+
+        // 同一张图同一组字符再次使用（换一个号避开短信频控）→ 仍然有效，前端重发不必换图
+        Map<String, Object> sent2 = auth.smsSend(Map.of(
+                "phone", phone2, "scene", "login", "ticket", token(),
+                "captchaId", c.get("captchaId"), "captchaCode", c.get("captchaCode")), "127.0.0.1");
+        assertThat(sent2.get("sent")).isEqualTo(true);
+
+        // 输错一次即作废：之后即使拿正确字符也返回 2007（防同一张图被反复试）
+        assertThatThrownBy(() -> auth.smsSend(Map.of(
+                "phone", phone1, "scene", "login", "ticket", token(),
+                "captchaId", c.get("captchaId"), "captchaCode", "ZZZZ"), "127.0.0.1"))
+                .isInstanceOf(ApiException.class)
+                .satisfies(e -> assertThat(((ApiException) e).code()).isEqualTo(2007));
+        assertThatThrownBy(() -> auth.smsSend(Map.of(
+                "phone", phone1, "scene", "login", "ticket", token(),
+                "captchaId", c.get("captchaId"), "captchaCode", c.get("captchaCode")), "127.0.0.1"))
+                .isInstanceOf(ApiException.class)
+                .satisfies(e -> assertThat(((ApiException) e).code()).isEqualTo(2007));
+    }
+
+    @Test
     void 新号手机号登录时微信已被其他账号占用返回3006() {
         // 已有一个账号绑定了 openid-used
         Map<String, Object> invite = adminService.createRegInvite("u_rule_admin", body(
