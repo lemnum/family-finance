@@ -4,7 +4,7 @@
 
 ## 0. 硬约束
 
-- 开始工作前先读工作区 `../ai_agents/README.md`（本机环境事实与构建口径，不进库）。
+- 开始工作前先读工作区 `../ai_agents/AGENTS.md`（工作区说明事实源）与 `../ai_agents/README.md`（本机环境事实与构建口径，不进库），并遵守工作区根 `../AGENTS.md` §2 的工作节奏与交付约束。
 - 提交身份 `lemnum <lemnum@outlook.com>`，SSH 签名，SHA-256 仓库，remote 别名 `github-lemnum`。
 - 不得用 `--no-gpg-sign` / `--no-verify` 绕过签名与钩子。
 - 真实凭据（AppID / AppSecret / 云厂商 token / 口令 / 手机号）永不入库。
