@@ -1,7 +1,7 @@
 package io.github.lemnum.finance.adaptor.config;
 
 import io.github.lemnum.finance.application.domain.ApiException;
-import io.github.lemnum.finance.application.domain.Core;
+import io.github.lemnum.finance.common.domain.CanonicalJson;
 import io.github.lemnum.finance.application.domain.Rows;
 import io.github.lemnum.finance.application.domain.Security;
 import io.github.lemnum.finance.application.port.SqlGateway;
@@ -68,7 +68,7 @@ public class AuthFilter extends OncePerRequestFilter {
     public static void writeError(HttpServletResponse resp, ApiException e) throws IOException {
         resp.setStatus(e.httpStatus());
         resp.setContentType("application/json;charset=UTF-8");
-        String json = "{\"code\":" + e.code() + ",\"message\":" + Core.jsonString(e.getMessage()) + ",\"data\":null}";
+        String json = "{\"code\":" + e.code() + ",\"message\":" + CanonicalJson.quote(e.getMessage()) + ",\"data\":null}";
         resp.getOutputStream().write(json.getBytes(StandardCharsets.UTF_8));
     }
 }

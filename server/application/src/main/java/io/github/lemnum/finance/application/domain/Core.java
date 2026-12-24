@@ -1,5 +1,10 @@
 package io.github.lemnum.finance.application.domain;
 
+import io.github.lemnum.finance.common.domain.BusinessDate;
+import io.github.lemnum.finance.common.domain.CanonicalJson;
+import io.github.lemnum.finance.common.domain.Money;
+import io.github.lemnum.finance.common.domain.PlanPeriod;
+import io.github.lemnum.finance.common.domain.Ulid;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
@@ -7,73 +12,76 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
-import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
-/** 通用值对象与规则（ULID、业务日期、周期推进、限长、十六进制/哈希）。 */
+/** 通用值对象与规则：时区适配（Asia/Shanghai）、安全随机源、长度/哈希工具；跨端共享的日期、金额、ULID、规范 JSON 规则已下沉到 common:domain。 */
 public final class Core {
     private Core() {}
 
     public static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
     public static final DateTimeFormatter DATE_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd");
-    private static final char[] CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ".toCharArray();
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final char[] INVITE_CHARS = "23456789ABCDEFGHJKMNPQRSTUVWXYZ".toCharArray();
-    public static final String[] SWITCHABLE_PERMS = {
-            "record.write", "plan.write", "budget.write", "asset.write",
-            "liability.write", "tag.write", "category.write", "account.write"
-    };
-    public static final String[] OWNER_ONLY_PERMS = {
-            "member.invite", "member.remove", "member.role.write",
-            "role.permission.write", "ledger.settings.write"
-    };
 
     public static long now() {
         return System.currentTimeMillis();
     }
 
     public static LocalDate today() {
-        return LocalDate.now(ZONE);
+        return toLocalDate(businessDateOf(System.currentTimeMillis()));
     }
 
     public static String todayStr() {
-        return today().format(DATE_FMT);
+        return businessDateOf(System.currentTimeMillis()).toString();
     }
 
     public static String dateOf(long millis) {
-        return Instant.ofEpochMilli(millis).atZone(ZONE).toLocalDate().format(DATE_FMT);
+        return businessDateOf(millis).toString();
+    }
+
+    /** 取毫秒时刻在 Asia/Shanghai 下的日历日（时区偏移交给业务日期值对象换算）。 */
+    private static BusinessDate businessDateOf(long millis) {
+        int offsetSeconds = ZONE.getRules().getOffset(Instant.ofEpochMilli(millis)).getTotalSeconds();
+        return BusinessDate.fromEpochMillis(millis, offsetSeconds);
+    }
+
+    private static LocalDate toLocalDate(BusinessDate date) {
+        return LocalDate.of(date.getYear(), date.getMonth(), date.getDay());
+    }
+
+    private static BusinessDate toBusinessDate(LocalDate date) {
+        BusinessDate d = BusinessDate.of(date.getYear(), date.getMonthValue(), date.getDayOfMonth());
+        if (d == null) throw new IllegalStateException("unsupported business date: " + date);
+        return d;
+    }
+
+    private static BusinessDate parseBusinessDate(String s, int errCode, String msg) {
+        BusinessDate d = BusinessDate.parse(s);
+        if (d == null) throw ApiException.of(errCode, msg);
+        return d;
     }
 
     public static LocalDate parseDate(String s, int errCode, String msg) {
-        if (s == null || !s.matches("\\d{4}-\\d{2}-\\d{2}")) {
-            throw ApiException.of(errCode, msg);
-        }
-        try {
-            return LocalDate.parse(s, DATE_FMT);
-        } catch (DateTimeParseException e) {
-            throw ApiException.of(errCode, msg);
-        }
+        return toLocalDate(parseBusinessDate(s, errCode, msg));
     }
 
     public static void requireBusinessDate(String s, long ledgerCreatedAt, int errCode) {
         if (s == null) throw ApiException.of(errCode, "业务日期不能为空");
-        LocalDate d = parseDate(s, errCode, "业务日期格式非法");
-        if (d.isBefore(LocalDate.parse(dateOf(ledgerCreatedAt), DATE_FMT)) || d.isAfter(today())) {
+        BusinessDate d = parseBusinessDate(s, errCode, "业务日期格式非法");
+        BusinessDate created = businessDateOf(ledgerCreatedAt);
+        BusinessDate today = businessDateOf(System.currentTimeMillis());
+        if (d.isBefore(created) || d.isAfter(today)) {
             throw ApiException.of(errCode, "业务日期超出范围（须在账本创建日与今天之间）");
         }
     }
 
     /** 按周期推进 n 期；目标月无该日自动取月末（plusMonths 语义）。 */
     public static LocalDate advance(LocalDate date, String period, int n) {
-        int months = switch (period) {
-            case "month" -> n;
-            case "quarter" -> n * 3;
-            case "year" -> n * 12;
-            default -> throw ApiException.of(1005, "周期枚举非法");
-        };
-        return date.plusMonths(months);
+        PlanPeriod p = PlanPeriod.fromCode(period);
+        if (p == null) throw ApiException.of(1005, "周期枚举非法");
+        return toLocalDate(toBusinessDate(date).plusMonths(p.getMonths() * n));
     }
 
     public static String advance(String date, String period, int n) {
@@ -81,30 +89,13 @@ public final class Core {
     }
 
     public static long roundHalfUpDiv(long numerator, long denominator) {
-        return (numerator * 2 + denominator) / (denominator * 2);
+        return Money.roundHalfUpDiv(numerator, denominator);
     }
 
     public static String ulid() {
-        long ts = System.currentTimeMillis();
-        char[] out = new char[26];
-        for (int i = 9; i >= 0; i--) {
-            out[i] = CROCKFORD[(int) (ts & 31)];
-            ts >>>= 5;
-        }
-        byte[] rand = new byte[10];
-        RANDOM.nextBytes(rand);
-        // 80 bit -> 16 chars
-        int bitBuf = 0, bits = 0, idx = 10;
-        for (byte b : rand) {
-            bitBuf = (bitBuf << 8) | (b & 0xff);
-            bits += 8;
-            while (bits >= 5 && idx < 26) {
-                bits -= 5;
-                out[idx++] = CROCKFORD[(bitBuf >> bits) & 31];
-            }
-        }
-        while (idx < 26) out[idx++] = CROCKFORD[0];
-        return new String(out);
+        byte[] random = new byte[10];
+        RANDOM.nextBytes(random);
+        return Ulid.generate(System.currentTimeMillis(), random);
     }
 
     public static String inviteCode(int len) {
@@ -169,29 +160,9 @@ public final class Core {
         return s == null || s.isBlank();
     }
 
-    /** 标准 JSON 字符串字面量转义（UTF-8 原文保留，控制字符转 \\u）。 */
+    /** 标准 JSON 字符串字面量转义（规则统一由 common:domain 的 CanonicalJson 提供）。 */
     public static String jsonString(String s) {
-        if (s == null) return "null";
-        StringBuilder sb = new StringBuilder(s.length() + 2);
-        sb.append('"');
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            switch (c) {
-                case '"' -> sb.append("\\\"");
-                case '\\' -> sb.append("\\\\");
-                case '\b' -> sb.append("\\b");
-                case '\f' -> sb.append("\\f");
-                case '\n' -> sb.append("\\n");
-                case '\r' -> sb.append("\\r");
-                case '\t' -> sb.append("\\t");
-                default -> {
-                    if (c < 0x20) sb.append(String.format("\\u%04x", (int) c));
-                    else sb.append(c);
-                }
-            }
-        }
-        sb.append('"');
-        return sb.toString();
+        return CanonicalJson.quote(s);
     }
 
     public static List<String> stringList(Object o) {

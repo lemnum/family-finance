@@ -6,6 +6,7 @@ import io.github.lemnum.finance.application.domain.Core;
 import io.github.lemnum.finance.application.domain.RecordDraft;
 import io.github.lemnum.finance.application.domain.Rows;
 import io.github.lemnum.finance.application.port.SqlGateway;
+import io.github.lemnum.finance.common.domain.Money;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -747,7 +748,9 @@ public class MasterService {
         if (units > remainingUnits) throw ApiException.of(1011, "提取笔数超过剩余笔数");
         long costAmount = Rows.lng(a, "cost_amount", 0);
         long totalUnits = Rows.lng(a, "total_units", 0);
-        long cost = units == remainingUnits ? remainingCost : Core.roundHalfUpDiv(costAmount * units, totalUnits);
+        long cost = (units == remainingUnits
+                ? Money.of(remainingCost)
+                : Money.of(costAmount).multiply(units).divideHalfUp(totalUnits)).getCents();
         if (cost > remainingCost) cost = remainingCost;
         if (cost <= 0) throw ApiException.of(1011, "提取成本必须大于 0");
         String receivId = b.optStr("accountId");

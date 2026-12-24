@@ -7,6 +7,7 @@ import io.github.lemnum.finance.application.domain.JsonUtil;
 import io.github.lemnum.finance.application.domain.Rows;
 import io.github.lemnum.finance.application.domain.Security;
 import io.github.lemnum.finance.application.port.SqlGateway;
+import io.github.lemnum.finance.common.domain.LedgerPermissions;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -149,7 +150,7 @@ public class AccessService {
                     "SELECT COUNT(*) FROM ledger_role_permission WHERE ledger_id=? AND role_code=? AND perm_code=? AND allow=1",
                     ledgerId, Rows.str(member, "role_code"), permCode) > 0;
             if (!allow) {
-                boolean ownerOnly = List.of(Core.OWNER_ONLY_PERMS).contains(permCode);
+                boolean ownerOnly = LedgerPermissions.OWNER_ONLY.contains(permCode);
                 throw ApiException.of(ownerOnly ? 3007 : 3006,
                         ownerOnly ? "该操作仅账本创建者可用" : "当前账号没有该操作的权限");
             }
@@ -178,8 +179,8 @@ public class AccessService {
         boolean owner = member.get("id").equals(ledger.get("owner_member_id"));
         List<String> out = new ArrayList<>();
         if (owner) {
-            out.addAll(List.of(Core.SWITCHABLE_PERMS));
-            out.addAll(List.of(Core.OWNER_ONLY_PERMS));
+            out.addAll(LedgerPermissions.SWITCHABLE);
+            out.addAll(LedgerPermissions.OWNER_ONLY);
             return out;
         }
         for (Map<String, Object> r : db.query(

@@ -6,6 +6,7 @@ import io.github.lemnum.finance.application.domain.Core;
 import io.github.lemnum.finance.application.domain.JsonUtil;
 import io.github.lemnum.finance.application.domain.Rows;
 import io.github.lemnum.finance.application.port.SqlGateway;
+import io.github.lemnum.finance.common.domain.LedgerPermissions;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -554,7 +555,7 @@ public class AdminService {
         Map<String, Object> role = db.queryOne("SELECT * FROM ledger_role_template WHERE role_code=?", roleCode);
         if (role == null) throw ApiException.of(1015, "角色模板不存在");
         List<Map<String, Object>> perms = new ArrayList<>();
-        for (String perm : Core.SWITCHABLE_PERMS) {
+        for (String perm : LedgerPermissions.SWITCHABLE) {
             Map<String, Object> p = db.queryOne(
                     "SELECT allow FROM ledger_role_template_permission WHERE role_code=? AND perm_code=?", roleCode, perm);
             Map<String, Object> m = new LinkedHashMap<>();
@@ -588,7 +589,7 @@ public class AdminService {
         if (db.count("SELECT COUNT(*) FROM ledger_role_template WHERE role_code=?", roleCode) == 0) {
             throw ApiException.of(1015, "角色模板不存在");
         }
-        if (!List.of(Core.SWITCHABLE_PERMS).contains(permCode)) throw ApiException.of(1016, "权限点不可在矩阵中开关");
+        if (!LedgerPermissions.SWITCHABLE.contains(permCode)) throw ApiException.of(1016, "权限点不可在矩阵中开关");
         Body b = Body.of(raw);
         Integer allow = b.optInt("allow", "allow");
         if (allow == null || (allow != 0 && allow != 1)) throw ApiException.of(1001, "allow 须为 0 或 1");

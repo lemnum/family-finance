@@ -15,7 +15,9 @@ Kuikly 客户端 + Spring Boot 服务端，共享 `common` 层。
 | 目标平台 | `android` / `js(browser)` / `ios*` / `macos*`，鸿蒙走 `ohosArm64` 独立构建链 |
 | 构建 | Gradle Wrapper 8.14.3，AGP 8.7.3 |
 
-> **当前阶段（V1）**：前端首期只实现独立小程序（`../miniprogram/`），已含登录、建账、首页汇总/待办、记账、明细骨架。本仓库的 `client/*`、`common:api`、`common:business`、`app/*` 本期不实现，后续按 `docs/api/` 的 HTTP/JSON 契约迁移。服务端已按 `docs/domain/domain-model.md` 与 `docs/api/` 实现全部 94 个接口：`server:application`（domain 值对象/规则 + usecase）、`server:adaptor`（Controller + AuthFilter + 统一异常）、`server:infrastructure`（`SqlGateway` JDBC 实现 + 管理员自举 Runner）。
+> **当前阶段（V1）**：前端首期只实现独立小程序（`../miniprogram/`），已含登录、建账、首页汇总/待办、记账、明细骨架。本仓库的 `client/*`、`common:api`、`common:business`、`app/*` 本期不实现，后续按 `docs/api/` 的 HTTP/JSON 契约迁移。服务端已按 `docs/domain/domain-model.md` 与 `docs/api/` 实现全部 94 个接口：`server:application`（domain 服务端语义 + usecase）、`server:adaptor`（Controller + AuthFilter + 统一异常）、`server:infrastructure`（`SqlGateway` JDBC 实现 + 管理员自举 Runner）。
+
+**共享领域内核（2026-12-25 起）**：`common:domain` 已落地纯 Kotlin 领域值对象/规则（`BusinessDate`、`Money`、`Ulid`、`PlanPeriod`、`LedgerPermissions`、`CanonicalJson`），`server:application` 通过 `api(project(":common:domain"))` 实际消费；`Core` 只保留服务端时区/随机源/错误码适配。聚合与领域服务下沉（P2）、`common:api` 契约（P3）仍未实施，阶段划分见工作区 `../ai_agents/docs/02-common领域内核与后端接入方案.md`。
 
 ## 2. 顶层目录
 

@@ -15,8 +15,10 @@ dependencies {
     // 事务边界在用例层：只引 spring-tx（声明式事务的注解与语义），不引 JDBC
     implementation(libs.spring.tx)
 
-    // 跨端共享的领域模型与 HTTP 契约（Kotlin/Multiplatform 模块的 jvm 变体，Java 可直接消费）
-    implementation(project(":common:domain"))
+    // 跨端共享的领域内核（common:domain 的 jvm 变体，Java 直接消费）。
+    // 用例层对外暴露的规则/值对象来自这里，故用 api 让其传递给 adaptor / infrastructure。
+    api(project(":common:domain"))
+    // 跨端 HTTP 契约（暂为空壳，后续 P3 接入）
     implementation(project(":common:api"))
 
     // JSON 序列化/解析（hash 规范内容、tag 快照、事件 before/after）

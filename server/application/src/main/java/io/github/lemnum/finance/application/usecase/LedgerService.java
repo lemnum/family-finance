@@ -5,6 +5,7 @@ import io.github.lemnum.finance.application.domain.Body;
 import io.github.lemnum.finance.application.domain.Core;
 import io.github.lemnum.finance.application.domain.Rows;
 import io.github.lemnum.finance.application.port.SqlGateway;
+import io.github.lemnum.finance.common.domain.LedgerPermissions;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -280,7 +281,7 @@ public class LedgerService {
     private Map<String, Object> ledgerRoleView(String ledgerId, Map<String, Object> role) {
         String roleCode = Rows.str(role, "role_code");
         List<Map<String, Object>> perms = new ArrayList<>();
-        for (String perm : Core.SWITCHABLE_PERMS) {
+        for (String perm : LedgerPermissions.SWITCHABLE) {
             Map<String, Object> rp = db.queryOne(
                     "SELECT allow FROM ledger_role_permission WHERE ledger_id=? AND role_code=? AND perm_code=?",
                     ledgerId, roleCode, perm);
@@ -314,7 +315,7 @@ public class LedgerService {
         access.requireOwner(userId, ledgerId, true);
         Map<String, Object> role = db.queryOne("SELECT * FROM ledger_role WHERE ledger_id=? AND role_code=?", ledgerId, roleCode);
         if (role == null) throw ApiException.of(1015, "角色不存在");
-        if (!List.of(Core.SWITCHABLE_PERMS).contains(permCode)) throw ApiException.of(1016, "权限点不可在矩阵中开关");
+        if (!LedgerPermissions.SWITCHABLE.contains(permCode)) throw ApiException.of(1016, "权限点不可在矩阵中开关");
         Body b = Body.of(raw);
         Object allowObj = b.get("allow");
         int allow;

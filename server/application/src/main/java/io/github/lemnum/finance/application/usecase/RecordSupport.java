@@ -6,6 +6,7 @@ import io.github.lemnum.finance.application.domain.JsonUtil;
 import io.github.lemnum.finance.application.domain.RecordDraft;
 import io.github.lemnum.finance.application.domain.Rows;
 import io.github.lemnum.finance.application.port.SqlGateway;
+import io.github.lemnum.finance.common.domain.CanonicalJson;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -24,19 +25,7 @@ public class RecordSupport {
     }
 
     public static String canonicalContent(RecordDraft d) {
-        Object[] vals = d.contentValues();
-        StringBuilder sb = new StringBuilder(1024);
-        sb.append('{');
-        for (int i = 0; i < RecordDraft.COLUMNS.length; i++) {
-            if (i > 0) sb.append(',');
-            sb.append('"').append(RecordDraft.COLUMNS[i]).append("\":");
-            Object v = vals[i];
-            if (v == null) sb.append("null");
-            else if (v instanceof Number || v instanceof Boolean) sb.append(v);
-            else sb.append(Core.jsonString(String.valueOf(v)));
-        }
-        sb.append('}');
-        return sb.toString();
+        return CanonicalJson.objectText(RecordDraft.COLUMNS, d.contentValues());
     }
 
     public static String computeHash(int seq, RecordDraft d, String prevHash) {
