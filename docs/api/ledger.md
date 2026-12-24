@@ -25,9 +25,9 @@
 
 **`LedgerRoleView`**：`{ "roleCode": "maintainer", "roleName": "维护者", "isBuiltin": true, "sortOrder": 10, "permissions": [{ "permCode": "record.write", "allow": true }] }`（固定 8 个可开关项）
 
-**`LedgerInviteView`**：`{ "id", "ledgerId", "inviteeType": "phone", "inviteeValue": "138****8000", "presetRoleCode": "auditor", "presetRoleName": "审计者", "status": "pending", "expired": false, "expireAt": 1766726400000, "createdAt": 1766121600000, "acceptedAt": null, "acceptedMemberId": null }`（owner 列表里 `inviteeValue` 原样返回；`inviteeType='username'` 时总是小写）
+**`LedgerInviteView`**：`{ "id", "ledgerId", "inviteeType": "phone", "inviteeValue": "138****8000", "presetRoleCode": "auditor", "presetRoleName": "审计者", "remark": null, "status": "pending", "expired": false, "expireAt": 1766726400000, "createdAt": 1766121600000, "acceptedAt": null, "acceptedMemberId": null }`（owner 列表里 `inviteeValue` 原样返回；`inviteeType='username'` 时总是小写）
 
-**`MyLedgerInviteView`**：`{ "id", "ledgerId", "ledgerName": "我们家", "inviterName": "小明", "presetRoleCode": "auditor", "presetRoleName": "审计者", "status": "pending", "expireAt": 1766726400000, "createdAt": 1766121600000 }`
+**`MyLedgerInviteView`**：`{ "id", "ledgerId", "ledgerName": "我们家", "inviterName": "小明", "presetRoleCode": "auditor", "presetRoleName": "审计者", "status": "pending", "expireAt": 1766726400000, "createdAt": 1766121600000 }`（不含 `remark`：owner 对成员的私称不对受邀人暴露）
 
 ---
 
@@ -145,12 +145,13 @@
 ### 4.1 `POST /api/ledgers/{ledgerId}/invites`
 
 - 权限：`仅 owner`（`member.invite`）
-- 请求：`{ "inviteeType": "phone", "inviteeValue": "13800138000", "presetRoleCode": "maintainer", "ttlHours": 168 }`
+- 请求：`{ "inviteeType": "phone", "inviteeValue": "13800138000", "presetRoleCode": "maintainer", "ttlHours": 168, "remark": "二叔" }`
 - 响应：`LedgerInviteView`
 - 错误 / 规则：
   - `inviteeType ∈ {phone, username}`；`phone` 须 11 位，`username` 转小写；格式错 → `1017`；
   - `presetRoleCode` 必须是本账本 `ledger_role.role_code`（`maintainer` / `auditor`）→ 否则 `1015`；**不能邀请为 owner**（owner 只能通过 2.6 转让）；
   - `ttlHours` 缺省 168（7 天），范围 1–720 → 越界 `1001`；
+  - `remark` 选填（成员备注，≤20 字，trim 后空串等同未填）→ 超长 `1004`；只落 `ledger_invite.remark`，**不写入 `member.invite` 事件负载**（私称不泄露给全员可见事件）；受邀人接受时写入 `ledger_member.remark`；
   - 同一账本、同一被邀请人已有 `pending` 且未删除 → `5002`；
   - `invitee_user_id`：若 `phone` 命中已注册的 `phone` 凭证、或 `username` 命中 `sys_user.username`，回填；否则为空（等对方注册后按值匹配，见 4.4）；
   - 写 `ledger_event(action='member.invite', targetType='ledger_invite', targetId=id)`；归档 `3008`。
@@ -172,7 +173,7 @@
 ### 4.4 `GET /api/me/ledger-invites`
 
 - 鉴权：登录（任意用户）。
-- 响应：`MyLedgerInviteView[]`（仅 `status='pending'` 且未过期，按 `expireAt ASC`）
+- 响应：`MyLedgerInviteView[]`（仅 `status='pending'` 且未过期，按 `expireAt ASC`；不含 `remark`，owner 私称不对受邀人暴露）
 - 匹配规则：`invitee_type='username'` 且 `invitee_value = lower(我的 username)`，或 `invitee_type='phone'` 且 `invitee_value` ∈ 我的有效 `phone` 凭证（`allow_login=1, deleted_seq=0`）或 `invitee_user_id = 我`。仅返回我尚未加入的账本的邀请。
 
 ### 4.5 `POST /api/me/ledger-invites/{inviteId}/accept`
@@ -182,7 +183,7 @@
 - 错误：`4008` 邀请不存在；`3014` 邀请不是发给我的；`5003` 已接受 / 已过期 / 已撤销；`5009` 已是该账本成员。
 - 规则（同事务）：
   1. CAS `ledger_invite.status: pending → accepted`（`expired` 现算，过期 → `5003`）；
-  2. 插 `ledger_member(role_code=preset_role_code, status='active', invited_by_user_id=invite.created_by_user_id, invite_id=invite.id)`；
+  2. 插 `ledger_member(role_code=preset_role_code, status='active', invited_by_user_id=invite.created_by_user_id, invite_id=invite.id, remark=invite.remark)`；
   3. 回填 `accepted_at`、`accepted_member_id`；
   4. 写 `ledger_event(action='member.join', targetType='ledger_member', targetId=member.id)`。
   - 账本已归档仍可接受？——归档仍可加成员（只读成员），不做禁止；`ledger.status` 原样。

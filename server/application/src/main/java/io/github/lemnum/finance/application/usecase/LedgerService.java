@@ -365,6 +365,7 @@ public class LedgerService {
         v.put("inviteeValue", Rows.str(r, "invitee_value"));
         v.put("presetRoleCode", Rows.str(r, "preset_role_code"));
         v.put("presetRoleName", lr == null ? null : Rows.str(lr, "role_name"));
+        v.put("remark", Rows.str(r, "remark"));
         v.put("status", Rows.str(r, "status"));
         v.put("expired", "pending".equals(Rows.str(r, "status")) && Rows.lng(r, "expire_at", 0) <= Core.now());
         v.put("expireAt", Rows.lng(r, "expire_at"));
@@ -395,6 +396,12 @@ public class LedgerService {
         Integer ttl = b.optInt("ttlHours", "ttlHours");
         if (ttl == null) ttl = 168;
         if (ttl < 1 || ttl > 720) throw ApiException.of(1001, "ttlHours 须在 1..720");
+        String remark = b.optStr("remark");
+        if (remark != null) {
+            remark = remark.trim();
+            if (remark.isEmpty()) remark = null;
+            else if (remark.length() > 20) throw ApiException.of(1004, "成员备注不能超过 20 字");
+        }
         Map<String, Object> existing = db.queryOne(
                 "SELECT * FROM ledger_invite WHERE ledger_id=? AND invitee_type=? AND invitee_value=? AND status='pending' AND deleted_seq=0",
                 ledgerId, type, value);
@@ -410,9 +417,9 @@ public class LedgerService {
         }
         long now = Core.now();
         String id = Core.ulid();
-        db.update("INSERT INTO ledger_invite(id, ledger_id, invitee_type, invitee_value, invitee_user_id, preset_role_code, status, expire_at, created_by_user_id, created_at) "
-                        + "VALUES (?,?,?,?,?,?,'pending',?,?,?)",
-                id, ledgerId, type, value, inviteeUserId, presetRole, now + ttl * 3600_000L, userId, now);
+        db.update("INSERT INTO ledger_invite(id, ledger_id, invitee_type, invitee_value, invitee_user_id, preset_role_code, remark, status, expire_at, created_by_user_id, created_at) "
+                        + "VALUES (?,?,?,?,?,?,?,'pending',?,?,?)",
+                id, ledgerId, type, value, inviteeUserId, presetRole, remark, now + ttl * 3600_000L, userId, now);
         access.logEvent(ledgerId, userId, "member.invite", "ledger_invite", id, null,
                 Map.of("inviteeType", type, "inviteeValue", value, "presetRoleCode", presetRole));
         return inviteView(db.queryOne("SELECT * FROM ledger_invite WHERE id=?", id));
@@ -516,10 +523,10 @@ public class LedgerService {
         int c = db.update("UPDATE ledger_invite SET status='accepted', accepted_at=? WHERE id=? AND status='pending'", now, inviteId);
         if (c == 0) throw ApiException.of(5003, "账本邀请已失效");
         String memberId = Core.ulid();
-        db.update("INSERT INTO ledger_member(id, ledger_id, user_id, role_code, status, joined_at, invited_by_user_id, invite_id, created_at, updated_at) "
-                        + "VALUES (?,?,?,?, 'active', ?, ?, ?, ?, ?)",
+        db.update("INSERT INTO ledger_member(id, ledger_id, user_id, role_code, status, joined_at, invited_by_user_id, invite_id, remark, created_at, updated_at) "
+                        + "VALUES (?,?,?,?, 'active', ?, ?, ?, ?, ?, ?)",
                 memberId, ledgerId, userId, Rows.str(inv, "preset_role_code"), now,
-                Rows.str(inv, "created_by_user_id"), inviteId, now, now);
+                Rows.str(inv, "created_by_user_id"), inviteId, Rows.str(inv, "remark"), now, now);
         db.update("UPDATE ledger_invite SET accepted_member_id=? WHERE id=?", memberId, inviteId);
         access.logEvent(ledgerId, userId, "member.join", "ledger_member", memberId, null,
                 Map.of("roleCode", Rows.str(inv, "preset_role_code")));

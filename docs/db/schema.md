@@ -2,7 +2,7 @@
 
 > 依据：`../../ai_agents/docs/00-需求梳理-家庭记账V1.md`（V2.1 校订版）  
 > 状态：表设计已落为迁移；本文定义结构与约束，迁移脚本与本文一一对应。  
-> 迁移脚本落点：`server/infrastructure/src/main/resources/db/migration/`（Flyway，只追加不修改）：`V1__init.sql`（全部表/约束/索引/触发器）、`V2__seed_rbac.sql`（RBAC 种子，对应 `seed.sql` 的 INSERT 部分）。
+> 迁移脚本落点：`server/infrastructure/src/main/resources/db/migration/`（Flyway，只追加不修改）：`V1__init.sql`（全部表/约束/索引/触发器）、`V2__seed_rbac.sql`（RBAC 种子，对应 `seed.sql` 的 INSERT 部分）；`V3`–`V5` 为增量迁移（V5 给 `ledger_invite` 增加 `remark` 列）。
 
 ## 1. 通用约定
 
@@ -360,6 +360,7 @@ BEGIN SELECT RAISE(ABORT, 'record is append-only'); END;
 | `invitee_type` | TEXT NOT NULL CHECK `phone`/`username` | 归一化值：手机号/小写用户名 |
 | `invitee_value` | TEXT NOT NULL | |
 | `invitee_user_id` | TEXT NULL | 已匹配到账号时填 |
+| `remark` | TEXT NULL | 邀请时预填的成员备注（≤20 字，仅 owner 可见）；接受邀请时写入 `ledger_member.remark`（V5 迁移追加） |
 | `preset_role_code` | TEXT NOT NULL | 必须是本账本 `ledger_role.role_code`（不可为 creator/owner） |
 | `status` | TEXT NOT NULL DEFAULT `'pending'` CHECK `pending`/`accepted`/`expired`/`revoked` | |
 | `expire_at` | INTEGER NOT NULL | |
@@ -371,7 +372,7 @@ BEGIN SELECT RAISE(ABORT, 'record is append-only'); END;
 | `deleted_at` | INTEGER NULL | |
 
 - 唯一索引：`ux_invite_pending ON ledger_invite(ledger_id, invitee_type, invitee_value) WHERE status='pending' AND deleted_seq=0`；索引 `(invitee_user_id,status)`、`(invitee_value,status)`、`(expire_at) WHERE status='pending'`。
-- 接受邀请：插 `ledger_member`（`role_code=preset_role_code`），回填 `accepted_member_id`，写 `ledger_event`。
+- 接受邀请：插 `ledger_member`（`role_code=preset_role_code`、`remark=invite.remark`），回填 `accepted_member_id`，写 `ledger_event`。
 
 ### 4.3 `ledger_event`
 

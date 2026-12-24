@@ -131,7 +131,7 @@ requireLedger(ledgerId, userId, permCode):
 
 **`LedgerInvite`**
 - `invitee_type ∈ {phone, username}`，归一化值；`preset_role_code` 必须是本账本角色（不可为 owner）；`status ∈ {pending, accepted, expired, revoked}`；待处理唯一（`ux_ledger_invite_pending`）。
-- 接受：`pending → accepted`（CAS），插 `ledger_member(role_code=preset_role_code)`，回填 `accepted_member_id`，写 `ledger_event(member.join)`；已加入 → `5009`；过期 / 撤销 → `5003`。
+- 接受：`pending → accepted`（CAS），插 `ledger_member(role_code=preset_role_code)`，回填 `accepted_member_id`，`remark` 由邀请预填落到成员备注；写 `ledger_event(member.join)`；已加入 → `5009`；过期 / 撤销 → `5003`。
 
 ### 4.3 主数据（`domain.master`）
 
