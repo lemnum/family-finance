@@ -343,13 +343,13 @@ BEGIN SELECT RAISE(ABORT, 'record is append-only'); END;
 | `removed_by_user_id` | TEXT NULL | 仅 owner / 末位创建者校验由应用做 |
 | `invited_by_user_id` | TEXT NULL | |
 | `invite_id` | TEXT NULL | 经 `ledger_invite` 加入时回填 |
-| `remark` | TEXT NULL | 仅 owner 可见的私称（对齐 daily V19） |
+| `remark` | TEXT NULL | 仅 owner 可见的私称（对齐 daily V19）；≤20 字，经 `PUT /members/{id}/remark` 写入，不写 `ledger_event` |
 | `created_at` / `updated_at` | INTEGER NOT NULL | |
 | `deleted_seq` | INTEGER NOT NULL DEFAULT 0 | 移除时置删除时刻（>0） |
 | `deleted_at` | INTEGER NULL | |
 
 - 唯一索引：`(ledger_id, user_id, deleted_seq)`（移除后可重新邀请为新逻辑行）；`ix_member_user ON ledger_member(user_id, status, deleted_seq)`（我的账本列表）；`ix_role ON ledger_member(ledger_id, role_code)`。
-- 一个账本是**创建者唯一**（`ledger.owner_member_id` 单值，不需要 partial unique index）；移除/退出 owner 前应用校验禁止（或未来转让先改 `owner_member_id`）。角色与 `isOwner` 分开：不能通过改 `role_code` 造出第二个 owner。
+- 一个账本是**创建者唯一**（`ledger.owner_member_id` 单值，不需要 partial unique index）；移除/退出 owner 前应用校验禁止（`3013` / `3015`）；转让创建者走 `POST /transfer-owner`，只改 `ledger.owner_member_id`（目标须为 active 维护者），不变更 `role_code`。角色与 `isOwner` 分开：不能通过改 `role_code` 造出第二个 owner。
 
 **`ledger_invite`**（入账本邀请，对齐 daily `family_invite`）
 

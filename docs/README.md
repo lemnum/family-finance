@@ -7,7 +7,7 @@
 - [db/schema.md](db/schema.md) — 表设计（SQLite）：字段、约束、索引、hash 快照与投影口径
 - [db/seed.sql](db/seed.sql) — 种子数据 INSERT 清单：系统维度 RBAC、账本维度角色模板/权限矩阵、系统配置、自检
 - [domain/domain-model.md](domain/domain-model.md) — 领域模型：上下文、聚合/实体、值对象、领域服务、不变量、端口与事务边界
-- [api/README.md](api/README.md) — 接口契约总则（响应包装、鉴权、错误码全集、限长、公共视图）与分域契约：`auth.md`、`admin.md`、`ledger.md`、`master.md`、`records.md`、`plan-budget.md`、`stats.md`（共 95 个接口，已在 `server/` 实现）
+- [api/README.md](api/README.md) — 接口契约总则（响应包装、鉴权、错误码全集、限长、公共视图）与分域契约：`auth.md`、`admin.md`、`ledger.md`、`master.md`、`records.md`、`plan-budget.md`、`stats.md`（共 98 个接口，已在 `server/` 实现）
 
 **本仓库会推送到远端，不写任何线上实况**：主机地址、机器规格、实测基准、服务器目录、
 账号凭据一律只在工作区 `../ai_agents`（本地过程仓库）。需要部署实值的人去那里取。

@@ -103,6 +103,9 @@ io.github.lemnum.finance.application
 - `role_code` 只是权限档位（owner 行默认 `maintainer`）；`isOwner` = `ledger.owner_member_id == id`，**不落库、不占角色**。
 - `remove()`：owner 不可被移除（`3013`）；`status='removed'`、`deleted_seq>0`、写 `ledger_event(member.remove)`；历史流水快照不变。
 - `changeRole(roleCode)`：owner 行的档位不可改（`3013`）；目标角色须在 `ledger_role` 存在（`1015`）；写 `ledger_event(member.role.write)`。
+- `leave()`（主动退出）：任意 active 成员；归档账本也可退出；owner 不可退出（`3015`，须先转让）；CAS `active→removed`，`removed_by_user_id=自己`，写 `ledger_event(member.leave)`。
+- `transferOwner(target)`：仅 owner；目标须为本账本 active 维护者（`1015` 拒绝转给自己或审计者）；CAS 改 `ledger.owner_member_id`，不改 `role_code`；写 `ledger_event(member.transfer_owner)`；创建者始终唯一。
+- `remark`（成员备注）：仅 owner 可写；trim 后空 = 清除（`NULL`）；≤20 字（`1004`）；不可写给创建者（`1015`）；**不写 `ledger_event`**（私称不进全员可见事件）；`MemberView` 的 `remark` 仅 owner 可见，`canRemove`/`canRemark` 由服务端派生。
 
 **`LedgerRole` / `LedgerRoleTemplate`**
 - 模板层（`maintainer` / `auditor`）平台管理员维护，改模板只影响之后新建的账本；实例层建账时整份拷贝，之后不回读模板。
@@ -241,7 +244,7 @@ requireLedger(ledgerId, userId, permCode):
 
 ### 4.6 审计与投影（`domain.audit` / `domain.projection`）
 
-- **`LedgerEvent`**：append-only；动作 = 配置层：`member.invite`、`member.join`、`member.remove`、`member.role.write`、`role.permission.write`、`category.create/rename/disable`、`tag.*`、`account.status`、`account.credit_limit`、`asset.update`、`liability.settle`、`ledger.settings.write`、`user.rename` 等；**排除**计划层 / 预算。
+- **`LedgerEvent`**：append-only；动作 = 配置层：`member.invite`、`member.join`、`member.remove`、`member.leave`、`member.transfer_owner`、`member.role.write`、`role.permission.write`、`category.create/rename/disable`、`tag.*`、`account.status`、`account.credit_limit`、`asset.update`、`liability.settle`、`ledger.settings.write`、`user.rename` 等；**排除**计划层 / 预算。
 - **`SysAdminLog`**：平台侧（用户状态 / 系统角色 / 配置 / 注册邀请 / 账本角色模板 / 自举）；append-only。
 - **`ChainVerifier`**：从 `fromSeq`（默认 1）到 `chain_head_seq` 重算 hash 并比对 `prev_hash` 衔接与链尾等于 `ledger.chain_head_*`；返回 `ok / firstBrokenSeq`。
 - **`Checkpoint`**：性能加速；`seq + chain_hash + 余额/聚合快照`；非安全锚点，可重建；V1 可只按时间手动 / 定时固化。
@@ -305,4 +308,4 @@ SQLite 单写者：写用例 `BEGIN IMMEDIATE`（Spring `@Transactional` + 连�
 5. **会计口径（D49）**：`accountingExpense = Σ(有 liability_id 的 expense → COALESCE(interest_amount,0)；其余 expense → amount) − Σ refund.amount`；现金流口径 = `Σ expense.amount − Σ refund.amount`。预算实际始终按现金流全额。
 6. **首页财产 vs 统计财产**：首页总资产汇总数应用 `exclude_from_net_worth`（该资产不计入）；统计页财产视图按完整口径不排除。
 7. **业务日期下界**：`账本创建日`（按 Asia/Shanghai 折算的 `ledger.created_at` 日期）。
-8. **未做（V1 明确）**：服务端幂等键（防重复提交靠前端置灰，P1 补 `X-Request-Id`）、账户余额维护、附件、split_group、市值跟踪、负债权转让。
+8. **未做（V1 明确）**：服务端幂等键（防重复提交靠前端置灰，P1 补 `X-Request-Id`）、账户余额维护、附件、split_group、市值跟踪、负债权转让；成员侧「退出账本 / 转让创建者 / 成员备注」已在 V2.2 补齐，账本删除与取消归档仍不做（审计链 append-only）。

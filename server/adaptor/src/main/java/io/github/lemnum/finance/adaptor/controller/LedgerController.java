@@ -59,6 +59,25 @@ public class LedgerController {
         return ApiResponse.<Object>ok(null);
     }
 
+    @PutMapping("/{ledgerId}/members/{memberId}/remark")
+    public ApiResponse<Object> putMemberRemark(@RequestAttribute("uid") String uid, @PathVariable String ledgerId,
+                                               @PathVariable String memberId,
+                                               @RequestBody(required = false) Map<String, Object> body) {
+        return ApiResponse.ok(ledgers.putMemberRemark(uid, ledgerId, memberId, body));
+    }
+
+    @PostMapping("/{ledgerId}/leave")
+    public ApiResponse<Object> leave(@RequestAttribute("uid") String uid, @PathVariable String ledgerId) {
+        ledgers.leaveLedger(uid, ledgerId);
+        return ApiResponse.<Object>ok(null);
+    }
+
+    @PostMapping("/{ledgerId}/transfer-owner")
+    public ApiResponse<Object> transferOwner(@RequestAttribute("uid") String uid, @PathVariable String ledgerId,
+                                             @RequestBody(required = false) Map<String, Object> body) {
+        return ApiResponse.ok(ledgers.transferOwner(uid, ledgerId, body));
+    }
+
     @GetMapping("/{ledgerId}/roles")
     public ApiResponse<Object> roles(@RequestAttribute("uid") String uid, @PathVariable String ledgerId) {
         return ApiResponse.ok(ledgers.getRoles(uid, ledgerId));

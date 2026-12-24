@@ -1,6 +1,6 @@
 # API · ledger（账本 / 成员 / 角色矩阵 / 账本邀请）
 
-> 总则见 [README.md](README.md)。本文件 15 个接口。
+> 总则见 [README.md](README.md)。本文件 18 个接口。
 > 约定：`/api/ledgers/{ledgerId}/**` 一律先过 L2（是 active 成员，否则 `404/4001`；归档后写 → `403/3008`）。
 > 权限记号：`账本: 成员` = 任意 active 成员；`仅 owner` = 创建者专属（`ledger.owner_member_id == myMember.id`）。
 
@@ -21,7 +21,7 @@
 ```
 `permissions` = 当前用户在该账本的有效权限码：owner 返回全部 13 个；非 owner 返回 `ledger_role_permission.allow=1` 的项（仅 8 个可开关项）。`myRoleCode` 为成员档位（owner 默认 `maintainer`）。
 
-**`MemberView`**：`{ "id", "userId", "username", "nickname", "roleCode", "roleName", "isOwner", "status", "joinedAt", "removedAt": null, "remark": null }`（`remark` 仅 owner 可见，其余人恒 `null`）。
+**`MemberView`**：`{ "id", "userId", "username", "nickname", "roleCode", "roleName", "isOwner", "status", "joinedAt", "removedAt": null, "remark": null, "canRemove": false, "canRemark": false }`（`remark` 仅 owner 可见，其余人恒 `null`；`canRemove` / `canRemark` 由服务端按「当前查看者是 owner、目标非 owner、目标 active、账本未归档」计算，前端据此决定是否显示移除 / 备注按钮）。
 
 **`LedgerRoleView`**：`{ "roleCode": "maintainer", "roleName": "维护者", "isBuiltin": true, "sortOrder": 10, "permissions": [{ "permCode": "record.write", "allow": true }] }`（固定 8 个可开关项）
 
@@ -93,6 +93,30 @@
 - 错误：`4008` 不存在；`3013` 目标是 owner（不能移除创建者）；`5009` 已被移除。
 - 规则：CAS `status='active' → 'removed'`，写 `removed_at`、`removed_by_user_id`、`deleted_seq = 删除时刻`、`deleted_at`；写 `ledger_event(member.remove)`；被移除者历史流水快照（`actor_name_snapshot` 等）不变；其登录态不受影响（只是不再能访问该账本 → `4001`）。
 
+### 2.4 `PUT /api/ledgers/{ledgerId}/members/{memberId}/remark`
+
+- 权限：`仅 owner`
+- 请求：`{ "remark": "孩子爸" }`（trim 后为空串或 `null` = 清除，落库 `NULL`）
+- 响应：`MemberView`（`remark` 为更新后的值）
+- 错误：`1004` 备注 >20 字；`1015` 目标为创建者本人（创建者无需备注）；`4008` 成员不存在或已移除；归档 `3008`。
+- 规则：只改 `ledger_member.remark`（仅 owner 可见的私称）；**不写 `ledger_event`**（备注是创建者私有记忆，事件全员可见）；不写系统日志。
+
+### 2.5 `POST /api/ledgers/{ledgerId}/leave`
+
+- 权限：`账本: 成员`（任意 active 成员）
+- 请求：空体。
+- 响应：`200 { "code": 0, "message": "ok", "data": null }`
+- 错误：`3015` 创建者不能退出，请先转让创建者；`4001` 非成员 / 已退出；`5009` 并发重复退出。
+- 规则：**归档账本也允许退出**（退出是账号权利，不是写业务数据）；CAS `status='active' → 'removed'`，写 `removed_at`、`removed_by_user_id = 自己`、`deleted_seq = now`、`deleted_at`；写 `ledger_event(member.leave, targetType='ledger_member', before={status:'active'}, after={status:'removed'})`；退出后访问该账本一律 `404/4001`，历史流水快照不变，需 owner 重新邀请才能回来。
+
+### 2.6 `POST /api/ledgers/{ledgerId}/transfer-owner`
+
+- 权限：`仅 owner`
+- 请求：`{ "targetMemberId": "01J..." }`
+- 响应：`LedgerView`（**操作者本人**转让后的视图：`isOwner=false`、`myRoleCode` 仍为 `maintainer`）
+- 错误：`1001` `targetMemberId` 缺失；`4008` 目标不存在或已移除；`1015` 转给自己，或目标档位不是 `maintainer`（审计者不能接任创建者，避免「owner + 只读档位」矛盾态）；`3007` 非 owner；`5009` 并发冲突；归档 `3008`。
+- 规则：一条 CAS `UPDATE ledger SET owner_member_id=? WHERE id=? AND owner_member_id=旧值`；**不改任何成员的 `role_code`**（旧 owner 保留 `maintainer` 档位，成为普通维护者）；写 `ledger_event(member.transfer_owner, targetType='ledger', targetId=ledgerId, before/after={ownerMemberId})`；创建者始终唯一。
+
 ---
 
 ## 3. 角色与权限矩阵（账本实例）
@@ -125,7 +149,7 @@
 - 响应：`LedgerInviteView`
 - 错误 / 规则：
   - `inviteeType ∈ {phone, username}`；`phone` 须 11 位，`username` 转小写；格式错 → `1017`；
-  - `presetRoleCode` 必须是本账本 `ledger_role.role_code`（`maintainer` / `auditor`）→ 否则 `1015`；**不能邀请为 owner**（owner 只能通过转让，V1 不做转让）；
+  - `presetRoleCode` 必须是本账本 `ledger_role.role_code`（`maintainer` / `auditor`）→ 否则 `1015`；**不能邀请为 owner**（owner 只能通过 2.6 转让）；
   - `ttlHours` 缺省 168（7 天），范围 1–720 → 越界 `1001`；
   - 同一账本、同一被邀请人已有 `pending` 且未删除 → `5002`；
   - `invitee_user_id`：若 `phone` 命中已注册的 `phone` 凭证、或 `username` 命中 `sys_user.username`，回填；否则为空（等对方注册后按值匹配，见 4.4）；

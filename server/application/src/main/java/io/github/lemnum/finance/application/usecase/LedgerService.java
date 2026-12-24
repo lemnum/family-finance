@@ -130,10 +130,14 @@ public class LedgerService {
 
     // ---------------- 成员 ----------------
 
-    private Map<String, Object> memberView(String ledgerId, Map<String, Object> row, String ownerMemberId, boolean viewerIsOwner) {
+    private Map<String, Object> memberView(String ledgerId, Map<String, Object> row, String ownerMemberId,
+                                           boolean viewerIsOwner, boolean archived) {
         Map<String, Object> u = db.queryOne("SELECT username, nickname FROM sys_user WHERE id=?", Rows.str(row, "user_id"));
         String roleCode = Rows.str(row, "role_code");
         Map<String, Object> role = db.queryOne("SELECT role_name FROM ledger_role WHERE ledger_id=? AND role_code=?", ledgerId, roleCode);
+        boolean isOwner = Rows.str(row, "id").equals(ownerMemberId);
+        boolean activeTarget = "active".equals(Rows.str(row, "status")) && Rows.lng(row, "deleted_seq", 0) == 0;
+        boolean manageable = viewerIsOwner && !archived && !isOwner && activeTarget;
         Map<String, Object> v = new LinkedHashMap<>();
         v.put("id", Rows.str(row, "id"));
         v.put("userId", Rows.str(row, "user_id"));
@@ -141,11 +145,13 @@ public class LedgerService {
         v.put("nickname", Rows.str(u, "nickname"));
         v.put("roleCode", roleCode);
         v.put("roleName", Rows.str(role, "role_name"));
-        v.put("isOwner", Rows.str(row, "id").equals(ownerMemberId));
+        v.put("isOwner", isOwner);
         v.put("status", Rows.str(row, "status"));
         v.put("joinedAt", Rows.lng(row, "joined_at"));
         v.put("removedAt", Rows.lng(row, "removed_at"));
         v.put("remark", viewerIsOwner ? Rows.str(row, "remark") : null);
+        v.put("canRemove", manageable);
+        v.put("canRemark", manageable);
         return v;
     }
 
@@ -163,8 +169,9 @@ public class LedgerService {
             rows = db.query("SELECT * FROM ledger_member WHERE ledger_id=? ORDER BY joined_at ASC", ledgerId);
         }
         String ownerMemberId = Rows.str(ctx.ledger(), "owner_member_id");
+        boolean archived = "archived".equals(Rows.str(ctx.ledger(), "status"));
         List<Map<String, Object>> out = new ArrayList<>();
-        for (Map<String, Object> r : rows) out.add(memberView(ledgerId, r, ownerMemberId, ctx.owner()));
+        for (Map<String, Object> r : rows) out.add(memberView(ledgerId, r, ownerMemberId, ctx.owner(), archived));
         return out;
     }
 
@@ -189,7 +196,7 @@ public class LedgerService {
         access.logEvent(ledgerId, userId, "member.role.write", "ledger_member", memberId,
                 Map.of("roleCode", before), Map.of("roleCode", roleCode));
         return memberView(ledgerId, db.queryOne("SELECT * FROM ledger_member WHERE id=?", memberId),
-                Rows.str(ctx.ledger(), "owner_member_id"), true);
+                Rows.str(ctx.ledger(), "owner_member_id"), true, "archived".equals(Rows.str(ctx.ledger(), "status")));
     }
 
     @Transactional
@@ -207,6 +214,65 @@ public class LedgerService {
         if (c == 0) throw ApiException.of(5009, "成员已被移除");
         access.logEvent(ledgerId, userId, "member.remove", "ledger_member", memberId,
                 Map.of("status", "active"), Map.of("status", "removed"));
+    }
+
+    /** 成员主动退出账本：任意 active 成员可退出（归档账本也允许退出）；创建者须先转让。 */
+    @Transactional
+    public void leaveLedger(String userId, String ledgerId) {
+        AccessService.LedgerCtx ctx = access.requireLedger(userId, ledgerId, false, null);
+        if (ctx.owner()) throw ApiException.of(3015, "账本创建者不能退出，请先转让创建者");
+        long now = Core.now();
+        int c = db.update("UPDATE ledger_member SET status='removed', removed_at=?, removed_by_user_id=?, deleted_seq=?, deleted_at=?, updated_at=? "
+                + "WHERE id=? AND status='active'", now, userId, now, now, now, ctx.memberId());
+        if (c == 0) throw ApiException.of(5009, "你已不在该账本中");
+        access.logEvent(ledgerId, userId, "member.leave", "ledger_member", ctx.memberId(),
+                Map.of("status", "active"), Map.of("status", "removed"));
+    }
+
+    /** 转让创建者：仅 owner，且目标必须是本账本 active 的维护者；只改 owner_member_id，不改角色档位。 */
+    @Transactional
+    public Map<String, Object> transferOwner(String userId, String ledgerId, Map<String, Object> raw) {
+        AccessService.LedgerCtx ctx = access.requireOwner(userId, ledgerId, true);
+        Body b = Body.of(raw);
+        String targetMemberId = b.optStr("targetMemberId");
+        if (targetMemberId == null || targetMemberId.isBlank()) throw ApiException.of(1001, "targetMemberId 不能为空");
+        Map<String, Object> target = db.queryOne("SELECT * FROM ledger_member WHERE id=? AND ledger_id=?", targetMemberId, ledgerId);
+        if (target == null || !"active".equals(Rows.str(target, "status")) || Rows.lng(target, "deleted_seq", 0) > 0) {
+            throw ApiException.of(4008, "成员不存在");
+        }
+        if (targetMemberId.equals(ctx.memberId())) throw ApiException.of(1015, "不能把创建者转让给自己");
+        if (!"maintainer".equals(Rows.str(target, "role_code"))) {
+            throw ApiException.of(1015, "只能把创建者转让给维护者角色的成员");
+        }
+        String oldOwnerId = Rows.str(ctx.ledger(), "owner_member_id");
+        int c = db.update("UPDATE ledger SET owner_member_id=?, updated_at=? WHERE id=? AND owner_member_id=?",
+                targetMemberId, Core.now(), ledgerId, oldOwnerId);
+        if (c == 0) throw ApiException.of(5009, "转让失败，请刷新后重试");
+        access.logEvent(ledgerId, userId, "member.transfer_owner", "ledger", ledgerId,
+                Map.of("ownerMemberId", oldOwnerId), Map.of("ownerMemberId", targetMemberId));
+        return access.ledgerView(ledgerId, userId);
+    }
+
+    /** 成员备注（仅 owner 可见的私称）：写入不记审计事件，避免在全员可见的事件里公开备注内容。 */
+    @Transactional
+    public Map<String, Object> putMemberRemark(String userId, String ledgerId, String memberId, Map<String, Object> raw) {
+        AccessService.LedgerCtx ctx = access.requireOwner(userId, ledgerId, true);
+        if (memberId.equals(ctx.memberId())) throw ApiException.of(1015, "不能给账本创建者设置备注");
+        Map<String, Object> m = db.queryOne("SELECT * FROM ledger_member WHERE id=? AND ledger_id=?", memberId, ledgerId);
+        if (m == null || "removed".equals(Rows.str(m, "status")) || Rows.lng(m, "deleted_seq", 0) > 0) {
+            throw ApiException.of(4008, "成员不存在");
+        }
+        Body b = Body.of(raw);
+        String remark = b.optStr("remark");
+        if (remark != null) {
+            remark = remark.trim();
+            if (remark.isEmpty()) remark = null;
+            else if (remark.length() > 20) throw ApiException.of(1004, "成员备注不能超过 20 字");
+        }
+        db.update("UPDATE ledger_member SET remark=?, updated_at=? WHERE id=? AND ledger_id=?",
+                remark, Core.now(), memberId, ledgerId);
+        return memberView(ledgerId, db.queryOne("SELECT * FROM ledger_member WHERE id=?", memberId),
+                Rows.str(ctx.ledger(), "owner_member_id"), true, "archived".equals(Rows.str(ctx.ledger(), "status")));
     }
 
     // ---------------- 角色与权限矩阵 ----------------
@@ -457,9 +523,10 @@ public class LedgerService {
         db.update("UPDATE ledger_invite SET accepted_member_id=? WHERE id=?", memberId, inviteId);
         access.logEvent(ledgerId, userId, "member.join", "ledger_member", memberId, null,
                 Map.of("roleCode", Rows.str(inv, "preset_role_code")));
+        Map<String, Object> ledgerRow = db.queryOne("SELECT owner_member_id, status FROM ledger WHERE id=?", ledgerId);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("member", memberView(ledgerId, db.queryOne("SELECT * FROM ledger_member WHERE id=?", memberId),
-                Rows.str(db.queryOne("SELECT owner_member_id FROM ledger WHERE id=?", ledgerId), "owner_member_id"), false));
+                Rows.str(ledgerRow, "owner_member_id"), false, "archived".equals(Rows.str(ledgerRow, "status"))));
         out.put("ledger", access.ledgerView(ledgerId, userId));
         return out;
     }
