@@ -6,7 +6,9 @@ import io.github.lemnum.finance.application.domain.Core;
 import io.github.lemnum.finance.application.domain.RecordDraft;
 import io.github.lemnum.finance.application.domain.Rows;
 import io.github.lemnum.finance.application.port.SqlGateway;
-import io.github.lemnum.finance.common.domain.Money;
+import io.github.lemnum.finance.common.domain.AssetRules;
+import io.github.lemnum.finance.common.domain.Limits;
+import io.github.lemnum.finance.common.domain.MasterRules;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -105,18 +107,18 @@ public class MasterService {
         access.requireLedger(userId, ledgerId, true, "category.write");
         Body b = Body.of(raw);
         String direction = b.optStr("direction");
-        if (!"income".equals(direction) && !"expense".equals(direction)) throw ApiException.of(1005, "direction 非法");
+        if (!MasterRules.isValidDirection(direction)) throw ApiException.of(1005, "direction 非法");
         String name = b.optStr("name");
         if (name == null || name.isBlank()) throw ApiException.of(1001, "类别名称不能为空");
         name = name.trim();
-        if (name.length() > 32) throw ApiException.of(1004, "类别名称不能超过 32 字符");
+        if (name.length() > Limits.CATEGORY_NAME) throw ApiException.of(1004, "类别名称不能超过 32 字符");
         String parentId = b.optStr("parentId");
         if (parentId != null) {
             Map<String, Object> parent = db.queryOne("SELECT * FROM category WHERE id=? AND ledger_id=? AND deleted_seq=0", parentId, ledgerId);
             if (parent == null) throw ApiException.of(1006, "父类别不存在");
             if (!direction.equals(Rows.str(parent, "direction"))) throw ApiException.of(1012, "父类别方向不一致");
             if (!"active".equals(Rows.str(parent, "status"))) throw ApiException.of(1006, "父类别已停用");
-            if (lookup.categoryLevel(ledgerId, parentId) >= 3) throw ApiException.of(1012, "类别层级不能超过 3 级");
+            if (lookup.categoryLevel(ledgerId, parentId) >= Limits.CATEGORY_MAX_DEPTH) throw ApiException.of(1012, "类别层级不能超过 3 级");
         }
         if (db.count("SELECT COUNT(*) FROM category WHERE ledger_id=? AND direction=? AND IFNULL(parent_id,'')=? AND name=? AND deleted_seq=0",
                 ledgerId, direction, parentId == null ? "" : parentId, name) > 0) {
@@ -159,7 +161,7 @@ public class MasterService {
         if (b.has("name") && b.get("name") != null) {
             String newName = String.valueOf(b.get("name")).trim();
             if (newName.isEmpty()) throw ApiException.of(1001, "类别名称不能为空");
-            if (newName.length() > 32) throw ApiException.of(1004, "类别名称不能超过 32 字符");
+            if (newName.length() > Limits.CATEGORY_NAME) throw ApiException.of(1004, "类别名称不能超过 32 字符");
             if (!newName.equals(name)) {
                 String pid = Rows.str(c, "parent_id");
                 if (db.count("SELECT COUNT(*) FROM category WHERE ledger_id=? AND direction=? AND IFNULL(parent_id,'')=? AND name=? AND deleted_seq=0 AND id<>?",
@@ -183,7 +185,7 @@ public class MasterService {
         }
         if (b.has("status") && b.get("status") != null) {
             String ns = String.valueOf(b.get("status"));
-            if (!List.of("active", "disabled").contains(ns)) throw ApiException.of(1005, "status 非法");
+            if (!MasterRules.ENABLE_STATUSES.contains(ns)) throw ApiException.of(1005, "status 非法");
             if (!ns.equals(status)) {
                 db.update("UPDATE category SET status=?, updated_at=? WHERE id=?", ns, now, categoryId);
                 access.logEvent(ledgerId, userId, "disabled".equals(ns) ? "category.disable" : "category.enable",
@@ -237,7 +239,7 @@ public class MasterService {
         String name = b.optStr("name");
         if (name == null || name.isBlank()) throw ApiException.of(1001, "标签名称不能为空");
         name = name.trim();
-        if (name.length() > 24) throw ApiException.of(1004, "标签名称不能超过 24 字符");
+        if (name.length() > Limits.TAG_NAME) throw ApiException.of(1004, "标签名称不能超过 24 字符");
         if (db.count("SELECT COUNT(*) FROM tag WHERE ledger_id=? AND name=? AND deleted_seq=0", ledgerId, name) > 0) {
             throw ApiException.of(5002, "标签已存在");
         }
@@ -262,7 +264,7 @@ public class MasterService {
         if (b.has("name") && b.get("name") != null) {
             String nn = String.valueOf(b.get("name")).trim();
             if (nn.isEmpty()) throw ApiException.of(1001, "标签名称不能为空");
-            if (nn.length() > 24) throw ApiException.of(1004, "标签名称不能超过 24 字符");
+            if (nn.length() > Limits.TAG_NAME) throw ApiException.of(1004, "标签名称不能超过 24 字符");
             if (!nn.equals(name)) {
                 if (db.count("SELECT COUNT(*) FROM tag WHERE ledger_id=? AND name=? AND deleted_seq=0 AND id<>?", ledgerId, nn, tagId) > 0) {
                     throw ApiException.of(5002, "标签已存在");
@@ -369,23 +371,23 @@ public class MasterService {
         String name = b.optStr("name");
         if (name == null || name.isBlank()) throw ApiException.of(1001, "账户名称不能为空");
         name = name.trim();
-        if (name.length() > 32) throw ApiException.of(1004, "账户名称不能超过 32 字符");
+        if (name.length() > Limits.ACCOUNT_NAME) throw ApiException.of(1004, "账户名称不能超过 32 字符");
         String type = b.optStr("type");
-        if (type == null || !List.of("bank", "credit_card", "cash", "third_party", "other").contains(type)) {
+        if (!MasterRules.isValidAccountType(type)) {
             throw ApiException.of(1005, "账户类型非法");
         }
         String tailNo = b.optStr("tailNo");
-        if (tailNo != null && !tailNo.matches("^\\d{4}$")) throw ApiException.of(1017, "尾号须为 4 位数字");
+        if (!MasterRules.isValidTailNo(tailNo)) throw ApiException.of(1017, "尾号须为 4 位数字");
         String currency = b.optStr("currency");
         if (currency == null) currency = "CNY";
-        if (!"CNY".equals(currency)) throw ApiException.of(1001, "V1 仅支持 CNY");
+        if (!MasterRules.CURRENCY_CNY.equals(currency)) throw ApiException.of(1001, "V1 仅支持 CNY");
         Long creditLimit = b.optLong("creditLimit", "creditLimit");
         if (creditLimit != null) {
             if (!"credit_card".equals(type)) throw ApiException.of(1001, "仅信用卡可设置额度");
             if (creditLimit <= 0) throw ApiException.of(1001, "额度须大于 0");
         }
         String remark = b.optStr("remark");
-        Core.checkLen(remark, 200, "备注");
+        Core.checkLen(remark, Limits.REMARK, "备注");
         Long openingAmount = b.optLong("openingAmount", "openingAmount");
         String openingDate = b.optStr("openingDate");
         if (openingDate == null) openingDate = Core.todayStr();
@@ -437,14 +439,14 @@ public class MasterService {
         if (b.has("name") && b.get("name") != null) {
             String nn = String.valueOf(b.get("name")).trim();
             if (nn.isEmpty()) throw ApiException.of(1001, "账户名称不能为空");
-            if (nn.length() > 32) throw ApiException.of(1004, "账户名称不能超过 32 字符");
+            if (nn.length() > Limits.ACCOUNT_NAME) throw ApiException.of(1004, "账户名称不能超过 32 字符");
             db.update("UPDATE account SET name=?, updated_at=? WHERE id=?", nn, now, accountId);
             before.put("name", Rows.str(a, "name"));
             after.put("name", nn);
         }
         if (b.has("tailNo")) {
             String tn = b.optStr("tailNo");
-            if (tn != null && !tn.matches("^\\d{4}$")) throw ApiException.of(1017, "尾号须为 4 位数字");
+            if (!MasterRules.isValidTailNo(tn)) throw ApiException.of(1017, "尾号须为 4 位数字");
             db.update("UPDATE account SET tail_no=?, updated_at=? WHERE id=?", tn, now, accountId);
             before.put("tailNo", Rows.str(a, "tail_no"));
             after.put("tailNo", tn);
@@ -472,7 +474,7 @@ public class MasterService {
         }
         if (b.has("status") && b.get("status") != null) {
             String ns = String.valueOf(b.get("status"));
-            if (!List.of("active", "disabled").contains(ns)) throw ApiException.of(1005, "status 非法");
+            if (!MasterRules.ENABLE_STATUSES.contains(ns)) throw ApiException.of(1005, "status 非法");
             String cur = Rows.str(a, "status");
             if (!ns.equals(cur)) {
                 db.update("UPDATE account SET status=?, updated_at=? WHERE id=?", ns, now, accountId);
@@ -551,12 +553,12 @@ public class MasterService {
         args.add(ledgerId);
         if (!includeDeleted) sql.append(" AND deleted_seq=0");
         if (assetType != null && !assetType.isBlank()) {
-            if (!List.of("wealth", "stock", "bond", "property", "other").contains(assetType)) throw ApiException.of(1005, "assetType 非法");
+            if (!MasterRules.isValidAssetType(assetType)) throw ApiException.of(1005, "assetType 非法");
             sql.append(" AND asset_type=?");
             args.add(assetType);
         }
         if (status != null && !status.isBlank()) {
-            if (!List.of("holding", "matured", "sold", "disposed").contains(status)) throw ApiException.of(1005, "status 非法");
+            if (!MasterRules.ASSET_STATUSES.contains(status)) throw ApiException.of(1005, "status 非法");
             sql.append(" AND status=?");
             args.add(status);
         }
@@ -577,9 +579,9 @@ public class MasterService {
         String name = b.optStr("name");
         if (name == null || name.isBlank()) throw ApiException.of(1001, "资产名称不能为空");
         name = name.trim();
-        if (name.length() > 40) throw ApiException.of(1004, "资产名称不能超过 40 字符");
+        if (name.length() > Limits.ASSET_NAME) throw ApiException.of(1004, "资产名称不能超过 40 字符");
         String assetType = b.optStr("assetType");
-        if (assetType == null || !List.of("wealth", "stock", "bond", "property", "other").contains(assetType)) {
+        if (!MasterRules.isValidAssetType(assetType)) {
             throw ApiException.of(1005, "assetType 非法");
         }
         Long costAmount = b.optLong("costAmount", "costAmount");
@@ -588,7 +590,7 @@ public class MasterService {
         if (totalUnits == null || totalUnits <= 0) throw ApiException.of(1011, "总笔数须大于 0");
         String unitLabel = b.optStr("unitLabel");
         if (unitLabel == null) unitLabel = "份";
-        if (unitLabel.length() > 8) throw ApiException.of(1004, "单位不能超过 8 字符");
+        if (unitLabel.length() > Limits.ASSET_UNIT_LABEL) throw ApiException.of(1004, "单位不能超过 8 字符");
         String code = b.optStr("code");
         String startDate = b.optStr("startDate");
         String endDate = b.optStr("endDate");
@@ -603,7 +605,7 @@ public class MasterService {
         Core.requireBusinessDate(businessDate, Rows.lng(ctx.ledger(), "created_at", 0), 1003);
         boolean exclude = Boolean.TRUE.equals(b.optBool("excludeFromNetWorth"));
         String remark = b.optStr("remark");
-        Core.checkLen(remark, 200, "备注");
+        Core.checkLen(remark, Limits.REMARK, "备注");
 
         String id = Core.ulid();
         long now = Core.now();
@@ -669,7 +671,7 @@ public class MasterService {
         if (b.has("name") && b.get("name") != null) {
             String nn = String.valueOf(b.get("name")).trim();
             if (nn.isEmpty()) throw ApiException.of(1001, "资产名称不能为空");
-            if (nn.length() > 40) throw ApiException.of(1004, "资产名称不能超过 40 字符");
+            if (nn.length() > Limits.ASSET_NAME) throw ApiException.of(1004, "资产名称不能超过 40 字符");
             db.update("UPDATE asset SET name=?, updated_at=? WHERE id=?", nn, now, assetId);
             before.put("name", Rows.str(a, "name"));
             after.put("name", nn);
@@ -680,7 +682,7 @@ public class MasterService {
             if ("startDate".equals(f) || "endDate".equals(f)) {
                 if (v != null) Core.parseDate(v, 1003, f + " 格式非法");
             }
-            if ("remark".equals(f)) Core.checkLen(v, 200, "备注");
+            if ("remark".equals(f)) Core.checkLen(v, Limits.REMARK, "备注");
             String col = switch (f) {
                 case "startDate" -> "start_date";
                 case "endDate" -> "end_date";
@@ -709,10 +711,7 @@ public class MasterService {
             String ns = String.valueOf(b.get("status"));
             String cur = Rows.str(a, "status");
             if (!ns.equals(cur)) {
-                boolean ok = false;
-                if ("holding".equals(cur) && ("matured".equals(ns) || "disposed".equals(ns))) ok = true;
-                if ("matured".equals(cur) && ("disposed".equals(ns) || "sold".equals(ns))) ok = true;
-                if (!ok) throw ApiException.of(5008, "资产状态不允许该变更");
+                if (!MasterRules.canTransitionAsset(cur, ns)) throw ApiException.of(5008, "资产状态不允许该变更");
                 if ("sold".equals(ns)) {
                     long rem = support.assetRemainingUnits(ledgerId, assetId);
                     if (rem != 0) throw ApiException.of(5008, "资产尚有剩余笔数，不能置为已卖出");
@@ -742,16 +741,13 @@ public class MasterService {
         if (businessDate == null) businessDate = Core.todayStr();
         Core.requireBusinessDate(businessDate, Rows.lng(ctx.ledger(), "created_at", 0), 1003);
         String remark = b.optStr("remark");
-        Core.checkLen(remark, 200, "备注");
+        Core.checkLen(remark, Limits.REMARK, "备注");
         long remainingUnits = support.assetRemainingUnits(ledgerId, assetId);
         long remainingCost = support.assetRemainingCost(ledgerId, assetId);
         if (units > remainingUnits) throw ApiException.of(1011, "提取笔数超过剩余笔数");
         long costAmount = Rows.lng(a, "cost_amount", 0);
         long totalUnits = Rows.lng(a, "total_units", 0);
-        long cost = (units == remainingUnits
-                ? Money.of(remainingCost)
-                : Money.of(costAmount).multiply(units).divideHalfUp(totalUnits)).getCents();
-        if (cost > remainingCost) cost = remainingCost;
+        long cost = AssetRules.extractionCost(units, remainingUnits, remainingCost, totalUnits, costAmount);
         if (cost <= 0) throw ApiException.of(1011, "提取成本必须大于 0");
         String receivId = b.optStr("accountId");
         if (receivId == null) receivId = Rows.str(a, "account_id");
@@ -827,7 +823,7 @@ public class MasterService {
             }
             diffRecord = support.recordView(support.append(ledgerId, dd));
         }
-        boolean cleared = remainingUnits - units == 0;
+        boolean cleared = MasterRules.clearsAsset(remainingUnits, units);
         if (cleared) {
             db.update("UPDATE asset SET status='sold', updated_at=? WHERE id=?", now, assetId);
             access.logEvent(ledgerId, userId, "asset.update", "asset", assetId,
@@ -882,15 +878,15 @@ public class MasterService {
         String name = b.optStr("name");
         if (name == null || name.isBlank()) throw ApiException.of(1001, "负债名称不能为空");
         name = name.trim();
-        if (name.length() > 32) throw ApiException.of(1004, "负债名称不能超过 32 字符");
+        if (name.length() > Limits.LIABILITY_NAME) throw ApiException.of(1004, "负债名称不能超过 32 字符");
         String liabilityType = b.optStr("liabilityType");
-        if (liabilityType == null || !List.of("mortgage", "car_loan", "credit_loan", "other").contains(liabilityType)) {
+        if (!MasterRules.isValidLiabilityType(liabilityType)) {
             throw ApiException.of(1005, "liabilityType 非法");
         }
         Long principal = b.optLong("principal", "principal");
         if (principal == null || principal <= 0) throw ApiException.of(1002, "本金须大于 0");
         String mode = b.optStr("mode");
-        if (!"opening".equals(mode) && !"borrow".equals(mode)) throw ApiException.of(1005, "mode 非法");
+        if (!MasterRules.isValidLiabilityMode(mode)) throw ApiException.of(1005, "mode 非法");
         String businessDate = b.optStr("businessDate");
         if (businessDate == null) businessDate = Core.todayStr();
         Core.requireBusinessDate(businessDate, Rows.lng(ctx.ledger(), "created_at", 0), 1003);
@@ -902,7 +898,7 @@ public class MasterService {
         if (startDate != null) Core.parseDate(startDate, 1003, "startDate 格式非法");
         if (endDate != null) Core.parseDate(endDate, 1003, "endDate 格式非法");
         String remark = b.optStr("remark");
-        Core.checkLen(remark, 200, "备注");
+        Core.checkLen(remark, Limits.REMARK, "备注");
 
         Map<String, Object> acc = null;
         if ("borrow".equals(mode)) {
@@ -973,14 +969,14 @@ public class MasterService {
         if (b.has("name") && b.get("name") != null) {
             String nn = String.valueOf(b.get("name")).trim();
             if (nn.isEmpty()) throw ApiException.of(1001, "负债名称不能为空");
-            if (nn.length() > 32) throw ApiException.of(1004, "负债名称不能超过 32 字符");
+            if (nn.length() > Limits.LIABILITY_NAME) throw ApiException.of(1004, "负债名称不能超过 32 字符");
             db.update("UPDATE liability SET name=?, updated_at=? WHERE id=?", nn, now, liabilityId);
             before.put("name", Rows.str(l, "name"));
             after.put("name", nn);
         }
         if (b.has("liabilityType") && b.get("liabilityType") != null) {
             String lt = String.valueOf(b.get("liabilityType"));
-            if (!List.of("mortgage", "car_loan", "credit_loan", "other").contains(lt)) throw ApiException.of(1005, "liabilityType 非法");
+            if (!MasterRules.isValidLiabilityType(lt)) throw ApiException.of(1005, "liabilityType 非法");
             db.update("UPDATE liability SET liability_type=?, updated_at=? WHERE id=?", lt, now, liabilityId);
             before.put("liabilityType", Rows.str(l, "liability_type"));
             after.put("liabilityType", lt);
@@ -999,7 +995,7 @@ public class MasterService {
             if (!b.has(f)) continue;
             String v = b.optStr(f);
             if (("startDate".equals(f) || "endDate".equals(f)) && v != null) Core.parseDate(v, 1003, f + " 格式非法");
-            if ("remark".equals(f)) Core.checkLen(v, 200, "备注");
+            if ("remark".equals(f)) Core.checkLen(v, Limits.REMARK, "备注");
             String col = switch (f) {
                 case "startDate" -> "start_date";
                 case "endDate" -> "end_date";

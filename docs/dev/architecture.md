@@ -15,9 +15,9 @@ Kuikly 客户端 + Spring Boot 服务端，共享 `common` 层。
 | 目标平台 | `android` / `js(browser)` / `ios*` / `macos*`，鸿蒙走 `ohosArm64` 独立构建链 |
 | 构建 | Gradle Wrapper 8.14.3，AGP 8.7.3 |
 
-> **当前阶段（V1）**：前端首期只实现独立小程序（`../miniprogram/`），已含登录、建账、首页汇总/待办、记账、明细骨架。本仓库的 `client/*`、`common:api`、`common:business`、`app/*` 本期不实现，后续按 `docs/api/` 的 HTTP/JSON 契约迁移。服务端已按 `docs/domain/domain-model.md` 与 `docs/api/` 实现全部 94 个接口：`server:application`（domain 服务端语义 + usecase）、`server:adaptor`（Controller + AuthFilter + 统一异常）、`server:infrastructure`（`SqlGateway` JDBC 实现 + 管理员自举 Runner）。
+> **当前阶段（V1）**：前端首期只实现独立小程序（`../miniprogram/`），已含登录、建账、首页汇总/待办、记账、明细骨架。本仓库的 Kuikly `client/*`、`app/*` 本期未实现，后续按 `common:api` / `docs/api/` 的 HTTP/JSON 契约迁移。服务端已按 `docs/domain/domain-model.md` 与 `docs/api/` 实现全部接口：`server:application`（domain 服务端语义 + usecase + port）、`server:adaptor`（Controller + AuthFilter + 统一异常）、`server:infrastructure`（`SqlGateway` JDBC 实现 + 仓储实现 + 管理员自举 Runner）。
 
-**共享领域内核（2026-12-25 起）**：`common:domain` 已落地纯 Kotlin 领域值对象/规则（`BusinessDate`、`Money`、`Ulid`、`PlanPeriod`、`LedgerPermissions`、`CanonicalJson`），`server:application` 通过 `api(project(":common:domain"))` 实际消费；`Core` 只保留服务端时区/随机源/错误码适配。聚合与领域服务下沉（P2）、`common:api` 契约（P3）仍未实施，阶段划分见工作区 `../ai_agents/docs/02-common领域内核与后端接入方案.md`。
+**共享内核（2026-12-25 起）**：`common:domain` 落地纯 Kotlin 领域规则（值对象 `BusinessDate` / `Money` / `Ulid` / `PlanPeriod` / `LedgerPermissions` / `CanonicalJson`，以及 `Sha256` / `RecordChain` / `RecordTypes` / `PlanCycle` / `BudgetPeriod` / `MasterRules(Limits)` / `AssetRules` / `LoanRules`），`server:application` 通过 `api(project(":common:domain"))` 实际消费；`common:api` 落地契约视图与 `ErrorCodes` 错误码目录（`ApiException.httpStatus()`、`ApiResponse.ok()` 已改为消费 `ErrorCodes`）；`common:business` 落地 `AuthRules` / `LedgerRoleRules` / `MoneyInput`（`AuthService` / `AdminService` / `LedgerService` 已消费）。持久化：`LookupSupport`、`TemplateSupport` 的 SQL 已迁入 `infrastructure.persistence`（`JdbcLookupRepository`、`JdbcCategoryTemplateRepository`）；其余用例 SQL 仍经 `SqlGateway` 在 usecase 内执行，收敛路径见工作区 `../ai_agents/docs/02-common领域内核与后端接入方案.md`。
 
 ## 2. 顶层目录
 
@@ -97,12 +97,11 @@ server:bootstrap ─→ server:{adaptor, application, infrastructure}
 
 ## 5.1 后端持久化与原生镜像
 
-后端不是 JPA，是 **MyBatis-Plus + SQLite（运行时）**，并且要能编成 GraalVM 原生可执行文件：
+后端持久化是 **Spring JDBC（`JdbcTemplate`）+ SQLite**（不是 JPA；虽然依赖里带 MyBatis-Plus 自动配置，但业务代码未使用它，全部经 `SqlGateway` / `JdbcTemplate`），并且要能编成 GraalVM 原生可执行文件：
 
-- **分层不变**：SQL 只出现在 `infrastructure`（Mapper + XML），`application` 只声明端口，
-  `adaptor` 只调端口。
-- **AOT 需要显式提示**：新增实体要在 `PersistenceRuntimeHints` 登记反射，Mapper 在
-  `MybatisPlusConfig` 里显式声明为 Bean；`nativeCompile` 带 `--no-fallback`。
+- **分层不变**：SQL 只允许出现在 `infrastructure`（`persistence/JdbcSqlGateway` 与 `persistence/Jdbc*Repository`）；`application` 只声明端口（`port/SqlGateway`、`port/LookupRepository`、`port/CategoryTemplateRepository` 等）并做编排；`adaptor` 不直接访问持久化。
+- **过渡现状**：`AuthService` / `LedgerService` / `MasterService` / `PlanService` / `RecordService` / `StatsService` / `AdminService` 等用例的 SQL 尚未全部迁出，仍以字符串经 `SqlGateway` 执行；**新增 SQL 一律写到 `infrastructure` 的仓储实现并通过 `application.port` 暴露**，不要继续写进 usecase。
+- **AOT 需要显式提示**：JDBC 行以 `Map`（小写列名）读取，无 ORM 实体反射登记；`nativeCompile` 带 `--no-fallback`。
 - **AOT 产物要手动挂进镜像**：Boot 4.2 + native-build-tools 1.1.20 组合里，`bootstrap`
   显式把 `aot` source set 的 runtimeClasspath 挂到 native 二进制上。
 

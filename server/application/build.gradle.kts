@@ -18,8 +18,10 @@ dependencies {
     // 跨端共享的领域内核（common:domain 的 jvm 变体，Java 直接消费）。
     // 用例层对外暴露的规则/值对象来自这里，故用 api 让其传递给 adaptor / infrastructure。
     api(project(":common:domain"))
-    // 跨端 HTTP 契约（暂为空壳，后续 P3 接入）
+    // 跨端 HTTP 契约与错误码目录（错误码→HTTP 映射、响应壳常量）
     implementation(project(":common:api"))
+    // 跨端业务规则（账号校验、账本角色规则、金额输入口径）
+    implementation(project(":common:business"))
 
     // JSON 序列化/解析（hash 规范内容、tag 快照、事件 before/after）
     implementation("tools.jackson.core:jackson-databind")

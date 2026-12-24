@@ -1,8 +1,8 @@
 # 家庭记账 · 领域模型（V1）
 
 > 依据：需求 `ai_agents/docs/00-需求梳理-家庭记账V1.md`（V2.1 校订版）、表设计 [../db/schema.md](../db/schema.md)、接口契约 [../api/README.md](../api/README.md)  
-> 实现目标：`server:application`（Java 21，六边形：domain / usecase / port），持久化 `server:infrastructure`（MyBatis-Plus + SQLite），入口 `server:adaptor`。  
-> **客户端边界（本期定）**：前端先只实现独立小程序 `miniprogram/`（原生 WXML/JS）；Kuikly `client/*`、`common:api`、`common:business` 本期不实现，将来按同一份 HTTP/JSON 契约迁移。领域模型因此以服务端 Java 为实现对象，语言保持中立。
+> 实现：`common:domain`（纯 Kotlin 领域内核）+ `server:application`（Java 21 用例与端口）+ `server:adaptor`（HTTP 入口）+ `server:infrastructure`（JDBC + SQLite 持久化与外部集成）。
+> **跨端契约**：`common:api` 是 HTTP/JSON 契约与错误码目录的事实源（Kotlin 契约视图 + `ErrorCodes`，字段与 `docs/api/` 一致）；独立小程序 `miniprogram/` 按同一契约实现；Kuikly `client/*` 仍为占位，后续按同一契约迁移。
 
 ---
 
@@ -17,34 +17,42 @@
 | 长期计划与预算 `plan` | `Plan`（系列头，聚合根）、`PlanPreset`、`Pending`、`Budget` | `plan`、`plan_preset`、`pending`、`budget` | 系列头、按期预设、唯一待办滚动、预算 |
 | 审计与投影 `audit` / `projection` | `LedgerEvent`、`Checkpoint`、`ChainVerifier`、各类只读投影 | `ledger_event`、`checkpoint` | 配置留痕、链校验、有效态 / 余额 / 统计 / 首页汇总 |
 
-依赖方向：`adaptor → application.usecase → application.domain + application.port`；`infrastructure` 实现 `port`；`domain` 不依赖 Spring / MyBatis / Jackson 之外的任何框架（可用 JDK 标准库）。
+依赖方向：`adaptor → application.usecase → application.{domain, port}`；`infrastructure` 实现 `port` 与仓储；`common:domain` 零依赖（仅 Kotlin stdlib）；`common:api` 只依赖 `common:domain`（纯数据契约 + 错误码）；`common:business` 只依赖 `common:{domain, shared}`。服务端不引入 Kotlin 业务代码，但直接消费 `common:*` 的 `jvm()` 产物。
 
 ---
 
-## 2. 代码结构（`server:application`）
+## 2. 代码结构
+
+**共享内核（Kotlin，`common/`）**
+
+```
+common/domain   纯 Kotlin 领域内核（零依赖）
+  BusinessDate / Money / Ulid / PlanPeriod / PlanCycle / BudgetPeriod / LedgerPermissions
+  CanonicalJson / Sha256 / RecordChain / RecordTypes / MasterRules(Limits) / AssetRules / LoanRules
+common/api      HTTP 契约与错误码目录
+  ErrorCodes（1xxx–9xxx + httpStatus 映射）、ApiEnvelope / PageResult
+  ApiModels（账号/账本/成员）、ApiModelsMaster、ApiModelsRecord、ApiModelsPlan、ApiModelsStats、ApiModelsAdmin
+common/business 跨端业务规则
+  AuthRules（手机号/用户名/邀请码/密码/昵称）、LedgerRoleRules（角色码与审计者只读）、MoneyInput（元↔分）
+```
+
+**服务端（Java，`server:application`）**
 
 ```
 io.github.lemnum.finance.application
-├── domain
-│   ├── account   SysUser, UserIdentity, PasswordCredential, RegistrationInvite, AdminPolicy ...
-│   ├── ledger    Ledger, LedgerMember, LedgerRole, LedgerInvite, AccessPolicy ...
-│   ├── master    Account, Asset, Liability, Category, Tag
-│   ├── record    Record, LogicalRecord, RecordDraft, RecordSnapshot, BusinessType, RecordRole,
-│   │             ChainHasher, RecordAppender, RecordValidator, RefundPolicy, AssetExtractionService
-│   ├── plan      Plan, PlanPreset, Pending, PlanRollingService, PeriodRule, Budget
-│   ├── audit     LedgerEvent, Checkpoint, ChainVerifier
-│   └── projection EffectiveRecordResolver, BalanceCalculator, StatsCalculator, HomeSummary
-├── port          LedgerRepository, RecordRepository, AccountRepository, ...（仓储端口）
-│                 IdGenerator(ULID), Clock, TokenSigner, PasswordHasher, WechatClient, SmsSender, RateLimiter
-└── usecase       AuthUsecase, AdminUsecase, LedgerUsecase, MasterDataUsecase,
-                  RecordUsecase, PlanUsecase, BudgetUsecase, StatsUsecase, AuditUsecase ...
+├── domain    服务端语义：ApiException（错误码→HTTP 委托 ErrorCodes）、Body、Core、JsonUtil、Rows、
+│             RecordDraft、Security
+├── port      SqlGateway（过渡期 SQL 透传）、SmsSender、LookupRepository、CategoryTemplateRepository
+└── usecase   用例编排：AccessService、AuthService、AdminService、LedgerService、MasterService、
+              RecordService、PlanService、StatsService；支撑类 LookupSupport、RecordSupport、
+              TemplateSupport（后两者支撑类只保留编排/校验，SQL 在 infrastructure 仓储实现）
 ```
 
 约定：
-- **一个用例 = 一个 `@Service` 的 `@Transactional` 方法**；领域对象由用例加载、调用领域方法、交给仓储保存；**领域层不 `@Transactional`、不调 IO**。
+- **一个用例 = 一个 `@Service` 的 `@Transactional` 方法**；跨表事务边界留在 usecase，领域规则（hash 链、周期推进、本息分摊、枚举/限长、资产成本）在 `common:domain`。
 - 轻量用例（简单读写、无跨聚合规则）允许「用例 = 编排 + 仓储」，不强行造富领域对象。
-- **DTO 与领域对象分开**：`adaptor.dto`（请求 / 响应）↔ `adaptor.assembler` ↔ domain；`infrastructure.entity` ↔ Mapper ↔ domain（由 `Store` 转换）。不把 MyBatis 实体直接当 domain。
-- ID 由 `IdGenerator`（ULID，26 位）生成；时间由 `Clock`（UTC 毫秒）提供；`today()` 统一按 `Asia/Shanghai` 折算业务日。
+- **契约与存储分开**：对外视图字段以 `common:api` + `docs/api/` 为准；服务端当前仍以 `Map<String, Object>`（键名一致）组装响应，后续可平滑切到 `common:api` 映射；行数据统一为小写列名 `Map`，不使用 ORM 实体。
+- ID 由 `Core.ulid()`（消费 `Ulid`）生成；时间由 `Core.now()`（UTC 毫秒）提供；`today()` 统一按 `Asia/Shanghai` 折算业务日。
 - 平台与账本上下文只通过 ID 引用（`userId`、`ledgerId`、`memberId`），没有物理外键（见 schema §1）。
 
 ---
@@ -253,6 +261,8 @@ requireLedger(ledgerId, userId, permCode):
 ---
 
 ## 5. 端口与用例（映射 API）
+
+> **现状说明**：下表是长期目标端口划分；当前实际端口见 §2。`LookupSupport`、`TemplateSupport` 的取数/落库已迁到 `infrastructure.persistence` 的 `JdbcLookupRepository`、`JdbcCategoryTemplateRepository`；其余用例的 SQL 仍在 `application/usecase` 内以字符串经 `SqlGateway` 执行（过渡实现，逐服务收敛到仓储端口）。`common:domain` 已承担 hash 链（`RecordChain` / `Sha256`）、计划周期（`PlanCycle`）、预算期间（`BudgetPeriod`）、主数据校验（`MasterRules` / `Limits` / `AssetRules` / `LoanRules`）等规则。
 
 | 用例 | 领域 / 服务 | 仓储 / 端口 | 接口文件 |
 |---|---|---|---|

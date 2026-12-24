@@ -5,19 +5,19 @@ import io.github.lemnum.finance.application.domain.Body;
 import io.github.lemnum.finance.application.domain.Core;
 import io.github.lemnum.finance.application.domain.Rows;
 import io.github.lemnum.finance.application.port.SqlGateway;
+import io.github.lemnum.finance.common.business.AuthRules;
+import io.github.lemnum.finance.common.business.LedgerRoleRules;
 import io.github.lemnum.finance.common.domain.LedgerPermissions;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.regex.Pattern;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /** 账本、成员、角色权限矩阵、账本邀请。 */
 @Service
 public class LedgerService {
-    private static final Pattern PHONE = Pattern.compile("^1[3-9]\\d{9}$");
     private final SqlGateway db;
     private final AccessService access;
     private final TemplateSupport templates;
@@ -64,7 +64,7 @@ public class LedgerService {
         String memberId = Core.ulid();
         db.update("INSERT INTO ledger_member(id, ledger_id, user_id, role_code, status, joined_at, created_at, updated_at) "
                         + "VALUES (?,?,?,?, 'active', ?, ?, ?)",
-                memberId, ledgerId, userId, "maintainer", now, now, now);
+                memberId, ledgerId, userId, LedgerRoleRules.MAINTAINER, now, now, now);
         db.update("UPDATE ledger SET owner_member_id=? WHERE id=?", memberId, ledgerId);
 
         // 模板层 → 实例层整份拷贝
@@ -82,7 +82,7 @@ public class LedgerService {
             }
         }
         if (templateKey != null) templates.copyTemplate(ledgerId, templateKey);
-        access.logEvent(ledgerId, userId, "member.join", "ledger_member", memberId, null, Map.of("roleCode", "maintainer"));
+        access.logEvent(ledgerId, userId, "member.join", "ledger_member", memberId, null, Map.of("roleCode", LedgerRoleRules.MAINTAINER));
         return access.ledgerView(ledgerId, userId);
     }
 
@@ -242,7 +242,7 @@ public class LedgerService {
             throw ApiException.of(4008, "成员不存在");
         }
         if (targetMemberId.equals(ctx.memberId())) throw ApiException.of(1015, "不能把创建者转让给自己");
-        if (!"maintainer".equals(Rows.str(target, "role_code"))) {
+        if (!LedgerRoleRules.isMaintainer(Rows.str(target, "role_code"))) {
             throw ApiException.of(1015, "只能把创建者转让给维护者角色的成员");
         }
         String oldOwnerId = Rows.str(ctx.ledger(), "owner_member_id");
@@ -326,7 +326,7 @@ public class LedgerService {
             allow = ai;
         }
         if (allow != 0 && allow != 1) throw ApiException.of(1001, "allow 须为 0 或 1");
-        if ("auditor".equals(roleCode) && allow == 1) throw ApiException.of(1016, "审计者不可授予写权限");
+        if (!LedgerRoleRules.canGrantPermission(roleCode, allow == 1)) throw ApiException.of(1016, "审计者不可授予写权限");
         String beforeJson = null;
         Map<String, Object> rp = db.queryOne(
                 "SELECT * FROM ledger_role_permission WHERE ledger_id=? AND role_code=? AND perm_code=?", ledgerId, roleCode, permCode);
@@ -385,7 +385,7 @@ public class LedgerService {
         if (type == null || !List.of("phone", "username").contains(type)) throw ApiException.of(1017, "inviteeType 非法");
         if (value == null || value.isBlank()) throw ApiException.of(1017, "inviteeValue 不能为空");
         if ("phone".equals(type)) {
-            if (!PHONE.matcher(value).matches()) throw ApiException.of(1017, "手机号格式不正确");
+            if (!AuthRules.isValidPhone(value)) throw ApiException.of(1017, "手机号格式不正确");
         } else {
             value = value.toLowerCase();
             if (!value.matches("^[a-z][a-z0-9_]{3,19}$")) throw ApiException.of(1017, "用户名格式不正确");

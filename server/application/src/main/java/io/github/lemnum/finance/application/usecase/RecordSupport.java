@@ -7,6 +7,7 @@ import io.github.lemnum.finance.application.domain.RecordDraft;
 import io.github.lemnum.finance.application.domain.Rows;
 import io.github.lemnum.finance.application.port.SqlGateway;
 import io.github.lemnum.finance.common.domain.CanonicalJson;
+import io.github.lemnum.finance.common.domain.RecordChain;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -29,7 +30,7 @@ public class RecordSupport {
     }
 
     public static String computeHash(int seq, RecordDraft d, String prevHash) {
-        return Core.sha256Hex(seq + canonicalContent(d) + prevHash);
+        return RecordChain.hash(seq, canonicalContent(d), prevHash);
     }
 
     public Map<String, Object> append(String ledgerId, RecordDraft d) {
@@ -68,22 +69,20 @@ public class RecordSupport {
         return db.query("SELECT * FROM record WHERE ledger_id=? ORDER BY seq ASC", ledgerId);
     }
 
-    /** 有效态：同一逻辑单下未被 reversal 指向的 normal/correction 中 seq 最大者。 */
+    /** 有效态：同一逻辑单下未被 reversal 指向的 normal/correction 中 seq 最大者（规则在 common:domain RecordChain）。 */
     public Map<String, Map<String, Object>> effectiveByLogical(String ledgerId) {
         List<Map<String, Object>> rows = allRows(ledgerId);
-        Map<String, java.util.Set<String>> reversed = new java.util.HashMap<>();
+        List<RecordChain.Link> links = new ArrayList<>(rows.size());
+        Map<String, Map<String, Object>> byId = new java.util.HashMap<>();
         for (Map<String, Object> r : rows) {
-            if ("reversal".equals(Rows.str(r, "record_role"))) {
-                String target = Rows.str(r, "reversal_of");
-                if (target != null) reversed.computeIfAbsent(target, k -> new java.util.HashSet<>()).add(Rows.str(r, "logical_record_id"));
-            }
+            String id = Rows.str(r, "id");
+            links.add(new RecordChain.Link(id, Rows.str(r, "logical_record_id"),
+                    Rows.str(r, "record_role"), Rows.str(r, "reversal_of")));
+            byId.put(id, r);
         }
         Map<String, Map<String, Object>> out = new LinkedHashMap<>();
-        for (Map<String, Object> r : rows) {
-            String role = Rows.str(r, "record_role");
-            if (!"normal".equals(role) && !"correction".equals(role)) continue;
-            if (reversed.getOrDefault(Rows.str(r, "logical_record_id"), java.util.Set.of()).contains(Rows.str(r, "id"))) continue;
-            out.put(Rows.str(r, "logical_record_id"), r);
+        for (Map.Entry<String, String> e : RecordChain.effectiveIds(links).entrySet()) {
+            out.put(e.getKey(), byId.get(e.getValue()));
         }
         return out;
     }

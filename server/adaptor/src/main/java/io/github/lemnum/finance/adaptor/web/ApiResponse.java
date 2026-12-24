@@ -1,7 +1,9 @@
 package io.github.lemnum.finance.adaptor.web;
 
+import io.github.lemnum.finance.common.api.ErrorCodes;
+
 /**
- * 统一响应：{@code {code, message, data}}。
+ * 统一响应：{@code {code, message, data}}（与 common:api 的 ApiEnvelope 同一契约）。
  *
  * <p>HTTP 状态码只表达大类（400/401/403/404/409/429/500），业务细分看 {@code code}，
  * 前端按 code 的千位段决定交互方式，不按具体码硬编码（07 §0.5）。
@@ -9,11 +11,11 @@ package io.github.lemnum.finance.adaptor.web;
 public record ApiResponse<T>(int code, String message, T data) {
 
     public static <T> ApiResponse<T> ok(T data) {
-        return new ApiResponse<>(0, "ok", data);
+        return new ApiResponse<>(ErrorCodes.OK, "ok", data);
     }
 
     public static ApiResponse<Void> ok() {
-        return new ApiResponse<>(0, "ok", null);
+        return new ApiResponse<>(ErrorCodes.OK, "ok", null);
     }
 
     public static ApiResponse<Void> error(int code, String message) {

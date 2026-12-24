@@ -6,6 +6,8 @@ import io.github.lemnum.finance.application.domain.Core;
 import io.github.lemnum.finance.application.domain.JsonUtil;
 import io.github.lemnum.finance.application.domain.Rows;
 import io.github.lemnum.finance.application.port.SqlGateway;
+import io.github.lemnum.finance.common.business.AuthRules;
+import io.github.lemnum.finance.common.business.LedgerRoleRules;
 import io.github.lemnum.finance.common.domain.LedgerPermissions;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -16,14 +18,12 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.regex.Pattern;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /** 平台管理端：用户、角色、能力、配置、注册邀请、系统日志、账本角色模板。 */
 @Service
 public class AdminService {
-    private static final Pattern PHONE = Pattern.compile("^1[3-9]\\d{9}$");
     private final SqlGateway db;
     private final AccessService access;
 
@@ -447,7 +447,7 @@ public class AdminService {
         if ("code".equals(channel)) {
             if (target != null) throw ApiException.of(1030, "code 渠道不能指定 targetValue");
         } else if ("phone".equals(channel)) {
-            if (target == null || !PHONE.matcher(target).matches()) throw ApiException.of(1017, "手机号格式不正确");
+            if (target == null || !AuthRules.isValidPhone(target)) throw ApiException.of(1017, "手机号格式不正确");
         } else {
             throw ApiException.of(1030, "该邀请方式暂未开放");
         }
@@ -593,7 +593,7 @@ public class AdminService {
         Body b = Body.of(raw);
         Integer allow = b.optInt("allow", "allow");
         if (allow == null || (allow != 0 && allow != 1)) throw ApiException.of(1001, "allow 须为 0 或 1");
-        if ("auditor".equals(roleCode) && allow == 1) throw ApiException.of(1016, "审计者不可授予写权限");
+        if (!LedgerRoleRules.canGrantPermission(roleCode, allow == 1)) throw ApiException.of(1016, "审计者不可授予写权限");
         Map<String, Object> row = db.queryOne(
                 "SELECT * FROM ledger_role_template_permission WHERE role_code=? AND perm_code=?", roleCode, permCode);
         long now = Core.now();

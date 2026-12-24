@@ -7,6 +7,7 @@ import io.github.lemnum.finance.application.domain.Rows;
 import io.github.lemnum.finance.application.domain.Security;
 import io.github.lemnum.finance.application.port.SmsSender;
 import io.github.lemnum.finance.application.port.SqlGateway;
+import io.github.lemnum.finance.common.business.AuthRules;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -21,7 +22,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -32,9 +32,6 @@ import org.springframework.transaction.annotation.Transactional;
 public class AuthService {
     private static final Logger log = LoggerFactory.getLogger(AuthService.class);
     private static final long TOKEN_TTL = 7L * 24 * 3600 * 1000;
-    private static final Pattern PHONE = Pattern.compile("^1[3-9]\\d{9}$");
-    private static final Pattern USERNAME = Pattern.compile("^[a-z][a-z0-9_]{3,19}$");
-    private static final Pattern INVITE = Pattern.compile("^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{8}$");
     private static final List<String> RESERVED = List.of("admin", "support", "official", "root", "system");
     private static final String NO_PHONE_INVITE_MESSAGE = "这个手机号还没有被邀请，请联系管理员";
 
@@ -72,7 +69,7 @@ public class AuthService {
     // ---------------- 图形验证码 ----------------
 
     public Map<String, Object> captcha() {
-        String chars = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
+        String chars = AuthRules.INVITE_CODE_CHARSET;
         StringBuilder code = new StringBuilder();
         for (int i = 0; i < 4; i++) code.append(chars.charAt((int) (Math.random() * chars.length())));
         String id = Core.ulid();
@@ -249,7 +246,7 @@ public class AuthService {
         if (!List.of("login", "bind").contains(scene)) throw ApiException.of(1005, "scene 非法");
         verifyCaptcha(b.optStr("captchaId"), b.optStr("captchaCode"));
         requireTicket(ticket);
-        if (phone == null || !PHONE.matcher(phone).matches()) throw ApiException.of(1017, "手机号格式不正确");
+        if (phone == null || !AuthRules.isValidPhone(phone)) throw ApiException.of(1017, "手机号格式不正确");
 
         Map<String, Object> phoneIdentity = db.queryOne(
                 "SELECT i.*, u.status AS user_status FROM sys_user_identity i JOIN sys_user u ON u.id=i.user_id "
@@ -412,7 +409,7 @@ public class AuthService {
         String code = b.optStr("code");
         String ticket = b.optStr("ticket");
         Boolean bindWechat = b.optBool("bindWechat");
-        if (phone == null || !PHONE.matcher(phone).matches()) throw ApiException.of(1017, "手机号格式不正确");
+        if (phone == null || !AuthRules.isValidPhone(phone)) throw ApiException.of(1017, "手机号格式不正确");
         if (code == null || code.isBlank()) throw ApiException.of(1001, "验证码不能为空");
         Map<String, Object> session = requireTicket(ticket);
 
@@ -529,10 +526,10 @@ public class AuthService {
         String code = b.optStr("code");
         String ticket = b.optStr("ticket");
         Map<String, Object> session = requireTicket(ticket);
-        if (code == null || !INVITE.matcher(code.trim().toUpperCase()).matches()) {
+        if (code == null || !AuthRules.isValidInviteCode(code)) {
             throw ApiException.of(1017, "邀请码格式不正确");
         }
-        code = code.trim().toUpperCase();
+        code = AuthRules.normalizeInviteCode(code);
         String miniappIdentifier = Rows.str(session, "appid") + "_" + Rows.str(session, "openid");
         // 这个微信已经有账号（重复提交 / 重试）：直接登录，不再占邀请名额
         Map<String, Object> existing = findIdentity("miniapp", miniappIdentifier);
@@ -613,12 +610,12 @@ public class AuthService {
         if (b.has("nickname")) {
             String nickname = b.optStr("nickname");
             if (nickname == null) nickname = "";
-            if (nickname.length() > 20) throw ApiException.of(1004, "昵称不能超过 20 字符");
+            if (!AuthRules.isValidNickname(nickname)) throw ApiException.of(1004, "昵称不能超过 20 字符");
             db.update("UPDATE sys_user SET nickname=?, last_login_at=last_login_at WHERE id=?", nickname.trim(), userId);
         }
         if (b.has("username") && b.get("username") != null) {
             String username = String.valueOf(b.get("username")).toLowerCase();
-            if (!USERNAME.matcher(username).matches()) throw ApiException.of(1017, "用户名格式不正确");
+            if (!AuthRules.isValidUsername(username)) throw ApiException.of(1017, "用户名格式不正确");
             if (RESERVED.contains(username)) throw ApiException.of(1017, "该用户名为保留字");
             if (Rows.integer(user, "username_change_count", 0) >= 1) throw ApiException.of(1017, "用户名仅可自助修改一次");
             long taken = db.count("SELECT COUNT(*) FROM sys_user WHERE username=? AND deleted_seq=0 AND id<>?", username, userId);
@@ -634,8 +631,7 @@ public class AuthService {
         String oldPassword = b.optStr("oldPassword");
         String newPassword = b.optStr("newPassword");
         if (newPassword == null) throw ApiException.of(1001, "新密码不能为空");
-        if (newPassword.length() < 8 || newPassword.length() > 64
-                || !newPassword.matches(".*[A-Za-z].*") || !newPassword.matches(".*\\d.*")) {
+        if (!AuthRules.isValidPassword(newPassword)) {
             throw ApiException.of(1017, "新密码须为 8–64 位且包含字母与数字");
         }
         Map<String, Object> cred = db.queryOne(

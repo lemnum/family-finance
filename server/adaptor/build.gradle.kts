@@ -11,6 +11,8 @@ java {
 dependencies {
     // 适配层依赖用例层的端口，反向依赖禁止
     implementation(project(":server:application"))
+    // 统一响应壳复用 common:api 的契约常量
+    implementation(project(":common:api"))
 
     implementation(platform(libs.spring.boot.bom))
     implementation(libs.spring.boot.starter.web)

@@ -3,7 +3,7 @@ package io.github.lemnum.finance.application.usecase;
 import io.github.lemnum.finance.application.domain.ApiException;
 import io.github.lemnum.finance.application.domain.Core;
 import io.github.lemnum.finance.application.domain.Rows;
-import io.github.lemnum.finance.application.port.SqlGateway;
+import io.github.lemnum.finance.application.port.CategoryTemplateRepository;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -11,19 +11,18 @@ import java.util.List;
 import java.util.Map;
 import org.springframework.stereotype.Service;
 
-/** 类别模板：平台只读树 + 建账/手动套用复制。 */
+/** 类别模板：平台只读树 + 建账/手动套用复制（落库走 {@link CategoryTemplateRepository} 端口）。 */
 @Service
 public class TemplateSupport {
-    private final SqlGateway db;
+    private final CategoryTemplateRepository templates;
 
-    public TemplateSupport(SqlGateway db) {
-        this.db = db;
+    public TemplateSupport(CategoryTemplateRepository templates) {
+        this.templates = templates;
     }
 
     public List<Map<String, Object>> listTemplates() {
         List<Map<String, Object>> out = new ArrayList<>();
-        for (Map<String, Object> r : db.query(
-                "SELECT template_key, template_name, COUNT(*) cnt FROM category_template GROUP BY template_key, template_name ORDER BY template_key")) {
+        for (Map<String, Object> r : templates.listTemplateSummaries()) {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("templateKey", Rows.str(r, "template_key"));
             m.put("templateName", Rows.str(r, "template_name"));
@@ -34,8 +33,7 @@ public class TemplateSupport {
     }
 
     public Map<String, Object> getTemplate(String templateKey) {
-        List<Map<String, Object>> rows = db.query(
-                "SELECT * FROM category_template WHERE template_key=? ORDER BY direction, sort_order, name", templateKey);
+        List<Map<String, Object>> rows = templates.listTemplateRows(templateKey);
         if (rows.isEmpty()) throw ApiException.of(4011, "类别模板不存在");
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("templateKey", templateKey);
@@ -73,8 +71,7 @@ public class TemplateSupport {
 
     /** 按方向+父路径+名称查重复制；返回 [created, skipped]。 */
     public int[] copyTemplate(String ledgerId, String templateKey) {
-        List<Map<String, Object>> rows = db.query(
-                "SELECT * FROM category_template WHERE template_key=? ORDER BY sort_order, name", templateKey);
+        List<Map<String, Object>> rows = templates.listTemplateRows(templateKey);
         if (rows.isEmpty()) throw ApiException.of(4011, "类别模板不存在");
         int[] counts = new int[2];
         for (String direction : List.of("income", "expense")) {
@@ -96,8 +93,7 @@ public class TemplateSupport {
                 .thenComparing(r -> Rows.str(r, "name")));
         for (Map<String, Object> r : children) {
             String name = Rows.str(r, "name");
-            Map<String, Object> existing = db.queryOne(
-                    "SELECT id FROM category WHERE ledger_id=? AND direction=? AND IFNULL(parent_id,'')=? AND name=? AND deleted_seq=0",
+            Map<String, Object> existing = templates.findCategoryIdByName(
                     ledgerId, direction, newParentId == null ? "" : newParentId, name);
             String newId;
             if (existing != null) {
@@ -106,10 +102,8 @@ public class TemplateSupport {
             } else {
                 newId = Core.ulid();
                 long now = Core.now();
-                db.update("INSERT INTO category(id, ledger_id, direction, parent_id, name, color, sort_order, status, created_at, updated_at) "
-                                + "VALUES (?,?,?,?,?,?,?,'active',?,?)",
-                        newId, ledgerId, direction, newParentId, name, Rows.str(r, "color"),
-                        Rows.integer(r, "sort_order", 0), now, now);
+                templates.insertCategory(newId, ledgerId, direction, newParentId, name,
+                        Rows.str(r, "color"), Rows.integer(r, "sort_order", 0), now);
                 counts[0]++;
             }
             copyChildren(ledgerId, tmplRows, direction, Rows.str(r, "id"), newId, counts);

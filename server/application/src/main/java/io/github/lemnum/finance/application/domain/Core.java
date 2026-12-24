@@ -4,9 +4,9 @@ import io.github.lemnum.finance.common.domain.BusinessDate;
 import io.github.lemnum.finance.common.domain.CanonicalJson;
 import io.github.lemnum.finance.common.domain.Money;
 import io.github.lemnum.finance.common.domain.PlanPeriod;
+import io.github.lemnum.finance.common.domain.Sha256;
 import io.github.lemnum.finance.common.domain.Ulid;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -116,12 +116,7 @@ public final class Core {
     }
 
     public static String sha256Hex(byte[] data) {
-        try {
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
-            return hex(md.digest(data));
-        } catch (Exception e) {
-            throw new IllegalStateException(e);
-        }
+        return Sha256.hex(data);
     }
 
     public static String sha256Hex(String s) {

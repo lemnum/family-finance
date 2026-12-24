@@ -7,6 +7,9 @@ import io.github.lemnum.finance.application.domain.JsonUtil;
 import io.github.lemnum.finance.application.domain.RecordDraft;
 import io.github.lemnum.finance.application.domain.Rows;
 import io.github.lemnum.finance.application.port.SqlGateway;
+import io.github.lemnum.finance.common.domain.Limits;
+import io.github.lemnum.finance.common.domain.LoanRules;
+import io.github.lemnum.finance.common.domain.RecordTypes;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -64,7 +67,7 @@ public class RecordService {
         if ("transfer".equals(type)) {
             String tk = b.optStr("transferKind");
             if (tk == null) throw ApiException.of(1005, "transferKind 不能为空");
-            if (!"account_account".equals(tk) && !"external_in".equals(tk)) {
+            if (!RecordTypes.isClientTransferKind(tk)) {
                 throw ApiException.of(1005, "该调拨类型由资产接口生成");
             }
         } else if (b.has("transferKind") && b.get("transferKind") != null) {
@@ -137,7 +140,7 @@ public class RecordService {
 
         // 备注
         String remark = v.get("remark") == null ? null : String.valueOf(v.get("remark"));
-        Core.checkLen(remark, 200, "备注");
+        Core.checkLen(remark, Limits.REMARK, "备注");
 
         // 标签
         @SuppressWarnings("unchecked")
@@ -194,7 +197,7 @@ public class RecordService {
                 if (categoryId != null) throw ApiException.of(1005, "调拨不能填类别");
                 if (v.get("principalAmount") != null || v.get("interestAmount") != null) throw ApiException.of(1005, "调拨不能填本息");
                 String tk = v.get("transferKind") == null ? null : String.valueOf(v.get("transferKind"));
-                if (!"account_account".equals(tk) && !"external_in".equals(tk)) {
+                if (!RecordTypes.isClientTransferKind(tk)) {
                     throw ApiException.of(1005, "不支持该调拨类型");
                 }
                 d.transferKind = tk;
@@ -253,9 +256,10 @@ public class RecordService {
         d.liabilityId = liabilityId;
         d.liabilityNameSnapshot = Rows.str(l, "name");
         if (pa == null && ia == null) return; // 不记负债
-        if (pa != null && ia == null) ia = amount - pa;
-        else if (pa == null) pa = amount - ia;
-        if (pa < 0 || ia < 0 || pa + ia != amount) throw ApiException.of(1009, "本息之和须等于金额");
+        LoanRules.Split split = LoanRules.split(amount, pa, ia);
+        if (split == null) throw ApiException.of(1009, "本息之和须等于金额");
+        pa = split.getPrincipal();
+        ia = split.getInterest();
         long remaining = support.liabilityRemainingPrincipal(ledgerId, liabilityId);
         if (pa > remaining) throw ApiException.of(1009, "归还本金不能超过剩余本金");
         d.principalAmount = pa;
@@ -315,7 +319,7 @@ public class RecordService {
         if (date == null) throw ApiException.of(1003, "业务日期不能为空");
         Core.requireBusinessDate(date, Rows.lng(ctx.ledger(), "created_at", 0), 1003);
         String remark = b.optStr("remark");
-        Core.checkLen(remark, 200, "备注");
+        Core.checkLen(remark, Limits.REMARK, "备注");
 
         if (b.get("fromAccountId") != null) throw ApiException.of(1007, "退款不能填转出账户");
         String reqCategory = b.optStr("categoryId");
@@ -501,7 +505,7 @@ public class RecordService {
         String date = String.valueOf(v.get("businessDate"));
         Core.requireBusinessDate(date, Rows.lng(db.queryOne("SELECT created_at FROM ledger WHERE id=?", ledgerId), "created_at", 0), 1003);
         String remark = v.get("remark") == null ? null : String.valueOf(v.get("remark"));
-        Core.checkLen(remark, 200, "备注");
+        Core.checkLen(remark, Limits.REMARK, "备注");
 
         String ownerId = v.get("ownerUserId") == null ? Rows.str(orig, "owner_user_id") : String.valueOf(v.get("ownerUserId"));
         String ownerName = ownerId == null ? null : access.displayName(lookup.memberUser(ledgerId, ownerId));
@@ -615,7 +619,7 @@ public class RecordService {
             types = new java.util.HashSet<>();
             for (String t : bt.split(",")) {
                 String s = t.trim();
-                if (!List.of("income", "expense", "refund", "transfer", "opening", "adjustment").contains(s)) {
+                if (!RecordTypes.isValidBusinessType(s)) {
                     throw ApiException.of(1005, "businessType 非法");
                 }
                 types.add(s);
@@ -639,12 +643,12 @@ public class RecordService {
         String liabilityId = params.get("liabilityId");
         String planId = params.get("planId");
         String specialFlag = params.get("specialFlag");
-        if (specialFlag != null && !specialFlag.isBlank() && !"investment_loss".equals(specialFlag)) {
+        if (specialFlag != null && !specialFlag.isBlank() && !RecordTypes.SPECIAL_INVESTMENT_LOSS.equals(specialFlag)) {
             throw ApiException.of(1005, "specialFlag 非法");
         }
         String keyword = params.get("keyword");
         if (keyword != null) {
-            if (keyword.length() > 50) throw ApiException.of(1004, "keyword 过长");
+            if (keyword.length() > Limits.KEYWORD) throw ApiException.of(1004, "keyword 过长");
             keyword = keyword.toLowerCase();
         }
 

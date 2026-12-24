@@ -79,29 +79,29 @@
 
 | 模块 | 职责 | 只允许放 | 禁止放 |
 |---|---|---|---|
-| `common:domain` | 纯 Kotlin 领域内核：业务日期、金额、ULID、计划周期、权限目录、规范 JSON，以及后续下沉的聚合/领域服务 | 无框架、无 I/O 的领域值对象、规则与 `commonTest` | 任何模块依赖、网络、数据库、平台 API、UI、错误码映射 |
-| `common:api` | 跨端 HTTP 契约（当前空壳，P3 实施） | 请求/响应 DTO、错误码目录 | 业务逻辑、网络实现、持久化 |
-| `common:business` | 跨端业务规则/编排（当前空壳，依赖 `domain`、`shared`） | 不依赖平台与持久化的业务规则 | 网络、数据库、UI |
+| `common:domain` | 纯 Kotlin 领域内核：值对象（业务日期、金额、ULID、计划周期、权限目录、规范 JSON）与领域规则（SHA-256、记录链、流水/期初类型、计划周期推进、预算期间、主数据校验与限长、资产成本分摊、本息归一化） | 无框架、无 I/O 的领域值对象、领域规则与 `commonTest` | 任何模块依赖、网络、数据库、平台 API、UI、错误码映射、HTTP 契约 |
+| `common:api` | 跨端 HTTP 契约事实源：请求/响应契约视图（`ApiModels*.kt`）、响应壳（`ApiEnvelope`/`PageResult`）、错误码目录 `ErrorCodes`（含 `httpStatus` 映射） | `data class` 契约视图、错误码常量与纯映射函数、`commonTest` | 业务逻辑、网络实现、持久化、依赖 `server:*` |
+| `common:business` | 跨端业务规则：`AuthRules`（手机号/用户名/邀请码/密码/昵称）、`LedgerRoleRules`（账本角色码、审计者只读）、`MoneyInput`（元↔分解析与格式化） | 不依赖平台与持久化的业务校验/口径规则、`commonTest` | 网络、数据库、UI、与 `common:domain` 重复的领域规则 |
 | `common:foundation` | 全局常量与平台无关基础工具（`AppConfig`） | 标量常量、纯函数 | 依赖其他 common 模块、框架 |
 | `common:shared` | 通用能力（当前空壳，依赖 `foundation`） | 跨端通用工具 | 特定业务功能 |
 
-规则：`common:domain` **零依赖**，不引入任何框架/平台 API，改动必须保持多平台目标可编译且 `commonTest` 通过；所有 `common:*` 不得依赖 `app:*` / `client:*` / `server:*`；服务端以 `jvm()` 变体消费 `common:domain`（`server:application` 用 `api(...)` 传递）。
+规则：`common:domain` **零依赖**，不引入任何框架/平台 API，改动必须保持多平台目标可编译且 `commonTest` 通过；所有 `common:*` 不得依赖 `app:*` / `client:*` / `server:*`；服务端以 `jvm()` 变体消费 `common:domain` / `common:api` / `common:business`（`server:application` 用 `api(...)` 传递 `common:domain`，`implementation(...)` 引 `common:api` 与 `common:business`；`server:adaptor` 直接引 `common:api` 复用 `ErrorCodes`）。
 
 ### 2.5 server（Spring Boot 后端，Java 21）
 
 | 模块 | 职责 | 只允许放 | 禁止放 |
 |---|---|---|---|
-| `server:application` | 用例编排与事务边界 + 端口定义 | `usecase/` 业务用例、`domain/` 服务端适配（`Core`/`ApiException`/`Body`/`Rows`/`RecordDraft`/`JsonUtil`/`Security`）、`port/`（`SqlGateway`、`SmsSender`） | Web/Controller、数据库驱动、外部服务实现、平台入口 |
-| `server:adaptor` | HTTP 入口与适配 | `controller/` 各 Controller、`config/AuthFilter`、`web/ApiResponse` 与 `GlobalExceptionHandler` | 业务规则、SQL、持久化实现、直接依赖基础设施实现 |
-| `server:infrastructure` | 技术实现与外部集成 | `persistence/JdbcSqlGateway`（`SqlGateway` 的 JDBC 实现）、`integration/aliyun`、`integration/sms`、`bootstrap/AdminBootstrapRunner`、Flyway 迁移脚本 `resources/db/migration/V*.sql` | Controller、业务用例、被 application/adaptor 反向依赖 |
+| `server:application` | 用例编排与事务边界 + 端口定义 | `usecase/` 业务用例、`domain/` 服务端适配（`Core`/`ApiException`/`Body`/`Rows`/`RecordDraft`/`JsonUtil`/`Security`）、`port/`（`SqlGateway`、`SmsSender`、`LookupRepository`、`CategoryTemplateRepository` 等仓储端口） | Web/Controller、数据库驱动、SQL 字符串、外部服务实现、平台入口 |
+| `server:adaptor` | HTTP 入口与适配 | `controller/` 各 Controller、`config/AuthFilter`、`web/ApiResponse`（契约委托 `common:api` 的 `ErrorCodes`）与 `GlobalExceptionHandler` | 业务规则、SQL、持久化实现、直接依赖基础设施实现 |
+| `server:infrastructure` | 技术实现与外部集成 | `persistence/JdbcSqlGateway`（`SqlGateway` 的 JDBC 实现）与 `persistence/Jdbc*Repository`（各仓储端口的 SQL 实现）、`integration/aliyun`、`integration/sms`、`bootstrap/AdminBootstrapRunner`、Flyway 迁移脚本 `resources/db/migration/V*.sql` | Controller、业务用例、被 application/adaptor 反向依赖 |
 | `server:bootstrap` | 唯一可执行入口：启动、配置装配与集成测试 | `FamilyFinanceApplication`、`application.yml`、`test` 下的端到端 API/流程测试 | 业务规则、Controller、持久化实现 |
 
 规则：
 
 - 依赖方向仅允许 `adaptor → application ← infrastructure`，`bootstrap → {adaptor, application, infrastructure}`；`adaptor` 与 `infrastructure` 不得互相依赖。
 - `application` 不引 Web、不引数据库驱动，外部能力一律经 `port` 访问；所需持久化/外部服务实现放 `infrastructure`。
-- 通用领域规则消费 `common:domain`，`Core` 只保留服务端职责（时区适配、随机源、错误码适配、哈希），不得重新实现 common 已有规则。
-- 现状说明：业务 SQL 目前仍以字符串形式写在 `application/usecase` 内经 `SqlGateway` 执行（历史实现，收敛计划见 `../ai_agents/docs/02-common领域内核与后端接入方案.md` P2）；新增 SQL 继续经 `SqlGateway`，禁止在 adaptor 或 Controller 写 SQL。
+- 通用领域规则消费 `common:domain`，通用业务校验/展示口径消费 `common:business`，HTTP 契约与错误码消费 `common:api`；`Core` 只保留服务端职责（时区适配、随机源、错误码适配、哈希），不得重新实现 common 已有规则。
+- 现状说明：`LookupSupport`、`TemplateSupport` 的 SQL 已迁入 `infrastructure/persistence` 仓储实现；`AuthService` / `AdminService` / `LedgerService` / `MasterService` / `PlanService` / `RecordService` / `StatsService` 的业务 SQL 仍以字符串形式写在 `application/usecase` 内经 `SqlGateway` 执行（历史实现，收敛计划见 `../ai_agents/docs/02-common领域内核与后端接入方案.md`）。**新增 SQL 一律写成 `infrastructure/persistence/Jdbc*Repository` 实现 `application/port` 的仓储接口**，不得在 adaptor 或 Controller 写 SQL，也不要继续在 usecase 内新增 SQL 字符串。
 - 建表脚本只放 `server/infrastructure/src/main/resources/db/migration`，只追加不修改；后端保持 Java（不引入 Kotlin 业务代码），共享内核在 `common:domain`。
 
 ### 2.6 依赖方向与模块边界
@@ -121,9 +121,10 @@ server:bootstrap ──▶ server:{adaptor, application, infrastructure}
 
 | 改动类型 | 落位 |
 |---|---|
-| 新增/修改 HTTP 接口 | `docs/api/*.md` 契约 → `server:adaptor` Controller → `server:application` usecase（+ port）→ 需要持久化时 `server:infrastructure` |
+| 新增/修改 HTTP 接口 | `docs/api/*.md` 契约 → `common:api` 契约视图/错误码 → `server:adaptor` Controller → `server:application` usecase（+ port）→ 需要持久化时 `server:infrastructure` 仓储实现 |
 | 新增共享领域规则/值对象 | `common:domain` + `common/domain/src/commonTest`（并由后端 `Core`/usecase 消费） |
-| 新增跨端请求/响应 DTO 或错误码 | `common:api`（P3 前仅后端内部 DTO 留在 `server:application`） |
+| 新增跨端业务校验/口径规则 | `common:business` + `common/business/src/commonTest`（小程序侧镜像到 `utils/`，服务端 usecase 消费） |
+| 新增跨端请求/响应 DTO 或错误码 | `common:api`（契约视图、`ErrorCodes`）+ `docs/api/` |
 | 新增表/字段或种子数据 | `server/infrastructure/.../db/migration/V{n}__*.sql`（只追加）+ `docs/db/schema.md` |
 | 新增外部服务集成（短信等） | 端口在 `server:application/port`，实现在 `server:infrastructure/integration` |
 | 新增客户端页面 | `client:ui:app` 新增 `@Page` 入口 + `client:ui:feature:*` 页面视图 + 经 `client:contract:*` 取数 |

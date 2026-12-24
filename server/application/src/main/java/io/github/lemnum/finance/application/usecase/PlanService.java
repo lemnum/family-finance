@@ -7,6 +7,12 @@ import io.github.lemnum.finance.application.domain.JsonUtil;
 import io.github.lemnum.finance.application.domain.RecordDraft;
 import io.github.lemnum.finance.application.domain.Rows;
 import io.github.lemnum.finance.application.port.SqlGateway;
+import io.github.lemnum.finance.common.domain.BudgetPeriod;
+import io.github.lemnum.finance.common.domain.BusinessDate;
+import io.github.lemnum.finance.common.domain.Limits;
+import io.github.lemnum.finance.common.domain.LoanRules;
+import io.github.lemnum.finance.common.domain.PlanCycle;
+import io.github.lemnum.finance.common.domain.PlanPeriod;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -21,8 +27,7 @@ import org.springframework.transaction.annotation.Transactional;
 /** 长期计划（系列头）/ 按期预设 / 唯一待办 / 预算。 */
 @Service
 public class PlanService {
-    private static final List<String> CLEARABLE = List.of("tags", "account_id", "owner_user_id", "remark",
-            "liability_id", "principal_amount", "interest_amount", "category_id");
+    private static final List<String> CLEARABLE = PlanCycle.CLEARABLE_PRESET_FIELDS;
     private final SqlGateway db;
     private final AccessService access;
     private final RecordSupport support;
@@ -172,7 +177,7 @@ public class PlanService {
         out.put("tagIds", tagIds);
 
         String remark = vals.get("remark") == null ? null : String.valueOf(vals.get("remark"));
-        Core.checkLen(remark, 200, "备注");
+        Core.checkLen(remark, Limits.REMARK, "备注");
         out.put("remark", remark);
 
         String liabilityId = vals.get("liabilityId") == null ? null : String.valueOf(vals.get("liabilityId"));
@@ -181,9 +186,10 @@ public class PlanService {
         if (liabilityId != null) {
             lookup.activeLiability(ledgerId, liabilityId);
             if (pa != null || ia != null) {
-                if (pa != null && ia == null) ia = amount - pa;
-                else if (pa == null) pa = amount - ia;
-                if (pa < 0 || ia < 0 || pa + ia != amount) throw ApiException.of(1009, "本息之和须等于金额");
+                LoanRules.Split split = LoanRules.split(amount, pa, ia);
+                if (split == null) throw ApiException.of(1009, "本息之和须等于金额");
+                pa = split.getPrincipal();
+                ia = split.getInterest();
             }
         } else if (pa != null || ia != null) {
             throw ApiException.of(1009, "未关联负债不能填本息");
@@ -207,11 +213,11 @@ public class PlanService {
         String name = b.optStr("name");
         if (name == null || name.isBlank()) throw ApiException.of(1001, "计划名称不能为空");
         name = name.trim();
-        if (name.length() > 32) throw ApiException.of(1004, "计划名称不能超过 32 字符");
+        if (name.length() > Limits.PLAN_NAME) throw ApiException.of(1004, "计划名称不能超过 32 字符");
         String direction = b.optStr("direction");
         if (!"income".equals(direction) && !"expense".equals(direction)) throw ApiException.of(1005, "direction 非法");
         String period = b.optStr("period");
-        if (period == null || !List.of("month", "quarter", "year").contains(period)) throw ApiException.of(1005, "period 非法");
+        if (PlanPeriod.fromCode(period) == null) throw ApiException.of(1005, "period 非法");
         Integer periodNo = b.optInt("periodNo", "periodNo");
         if (periodNo != null && periodNo <= 0) throw ApiException.of(1013, "periodNo 须大于 0");
         Integer totalPeriods = b.optInt("totalPeriods", "totalPeriods");
@@ -263,11 +269,11 @@ public class PlanService {
         if (b.has("name") && b.get("name") != null) {
             name = String.valueOf(b.get("name")).trim();
             if (name.isEmpty()) throw ApiException.of(1001, "计划名称不能为空");
-            if (name.length() > 32) throw ApiException.of(1004, "计划名称不能超过 32 字符");
+            if (name.length() > Limits.PLAN_NAME) throw ApiException.of(1004, "计划名称不能超过 32 字符");
         }
         if (b.has("period") && b.get("period") != null) {
             period = String.valueOf(b.get("period"));
-            if (!List.of("month", "quarter", "year").contains(period)) throw ApiException.of(1005, "period 非法");
+            if (PlanPeriod.fromCode(period) == null) throw ApiException.of(1005, "period 非法");
         }
         if (b.has("totalPeriods")) {
             Integer tp = b.optInt("totalPeriods", "totalPeriods");
@@ -330,22 +336,25 @@ public class PlanService {
             return planView(db.queryOne("SELECT * FROM plan WHERE id=?", planId));
         }
         String d0 = Rows.str(pend, "business_date");
-        String period = Rows.str(plan, "period");
+        PlanPeriod period = PlanPeriod.fromCode(Rows.str(plan, "period"));
+        if (period == null) throw ApiException.of(1005, "周期枚举非法");
+        BusinessDate anchor = BusinessDate.parse(d0);
+        if (anchor == null) throw ApiException.of(1003, "业务日期格式非法");
         LocalDate today = Core.today();
-        int k = 0;
-        while (Core.advance(LocalDate.parse(d0), period, k).isBefore(today) && k < 100000) k++;
-        LocalDate newDate = Core.advance(LocalDate.parse(d0), period, k);
+        BusinessDate todayDate = BusinessDate.of(today.getYear(), today.getMonthValue(), today.getDayOfMonth());
+        int k = PlanCycle.resumeShift(period, anchor, todayDate);
+        String newDate = PlanCycle.advance(period, anchor, k).toString();
         long newOcc = Rows.lng(pend, "occurrence_no", 1) + k;
         Integer pendPeriod = pend.get("period_no") == null ? null : Rows.integer(pend, "period_no", 0);
         Integer newPeriod = pendPeriod == null ? null : pendPeriod + k;
         Integer totalPeriods = plan.get("total_periods") == null ? null : Rows.integer(plan, "total_periods", 0);
-        if (totalPeriods != null && newPeriod != null && newPeriod > totalPeriods) {
+        if (PlanCycle.exceedsTotal(newPeriod, totalPeriods)) {
             db.update("UPDATE plan SET status='ended', paused_at=NULL, updated_at=? WHERE id=?", now, planId);
             db.update("UPDATE pending SET status='skipped', updated_at=? WHERE id=?", now, Rows.str(pend, "id"));
             return planView(db.queryOne("SELECT * FROM plan WHERE id=?", planId));
         }
         db.update("UPDATE pending SET occurrence_no=?, period_no=?, business_date=?, status='pending', updated_at=? WHERE id=?",
-                newOcc, newPeriod, newDate.format(Core.DATE_FMT), now, Rows.str(pend, "id"));
+                newOcc, newPeriod, newDate, now, Rows.str(pend, "id"));
         db.update("UPDATE plan SET status='active', paused_at=NULL, occurrence_no=?, period_no=?, updated_at=? WHERE id=?",
                 newOcc, newPeriod, now, planId);
         return planView(db.queryOne("SELECT * FROM plan WHERE id=?", planId));
@@ -453,14 +462,14 @@ public class PlanService {
         if (tagIds != null) lookup.validateTags(ledgerId, tagIds);
         out.put("tagIds", tagIds);
         String remark = b.optStr("remark");
-        Core.checkLen(remark, 200, "备注");
+        Core.checkLen(remark, Limits.REMARK, "备注");
         out.put("remark", remark);
         String liabilityId = b.optStr("liabilityId");
         if (liabilityId != null) lookup.activeLiability(ledgerId, liabilityId);
         out.put("liabilityId", liabilityId);
         Long pa = b.optLong("principalAmount", "principalAmount");
         Long ia = b.optLong("interestAmount", "interestAmount");
-        if (pa != null && ia != null && amount != null && pa + ia != amount) throw ApiException.of(1009, "本息之和须等于金额");
+        if (amount != null && !LoanRules.sumMatches(amount, pa, ia)) throw ApiException.of(1009, "本息之和须等于金额");
         out.put("principalAmount", pa);
         out.put("interestAmount", ia);
         List<String> cleared = b.optStringList("clearedFields");
@@ -623,12 +632,14 @@ public class PlanService {
     private Map<String, Object> generateNext(Map<String, Object> plan, Map<String, Object> source, int currentOcc, Integer currentPeriod) {
         String planId = Rows.str(plan, "id");
         String ledgerId = Rows.str(plan, "ledger_id");
-        int nextOcc = currentOcc + 1;
-        Integer nextPeriod = currentPeriod == null ? null : currentPeriod + 1;
-        String nextDate = Core.advance(String.valueOf(source.get("businessDate")), Rows.str(plan, "period"), 1);
+        int nextOcc = PlanCycle.nextOccurrence(currentOcc);
+        Integer nextPeriod = PlanCycle.nextPeriodNo(currentPeriod);
+        PlanPeriod period = PlanPeriod.fromCode(Rows.str(plan, "period"));
+        if (period == null) throw ApiException.of(1005, "周期枚举非法");
+        String nextDate = PlanCycle.advanceText(period, String.valueOf(source.get("businessDate")), 1);
         Integer totalPeriods = plan.get("total_periods") == null ? null : Rows.integer(plan, "total_periods", 0);
         long now = Core.now();
-        if (totalPeriods != null && nextPeriod != null && nextPeriod > totalPeriods) {
+        if (PlanCycle.exceedsTotal(nextPeriod, totalPeriods)) {
             db.update("UPDATE plan SET status='ended', updated_at=? WHERE id=?", now, planId);
             return null;
         }
@@ -783,12 +794,10 @@ public class PlanService {
     // ================= 预算 =================
 
     private static void validatePeriod(String periodType, String periodKey) {
-        if (periodType == null || !List.of("month", "year").contains(periodType)) throw ApiException.of(1014, "periodType 非法");
+        if (!BudgetPeriod.isValidType(periodType)) throw ApiException.of(1014, "periodType 非法");
         if (periodKey == null) throw ApiException.of(1014, "periodKey 不能为空");
-        if ("month".equals(periodType)) {
-            if (!periodKey.matches("^\\d{4}-(0[1-9]|1[0-2])$")) throw ApiException.of(1014, "periodKey 须为 YYYY-MM");
-        } else {
-            if (!periodKey.matches("^\\d{4}$")) throw ApiException.of(1014, "periodKey 须为 YYYY");
+        if (!BudgetPeriod.isValidKey(periodType, periodKey)) {
+            throw ApiException.of(1014, "month".equals(periodType) ? "periodKey 须为 YYYY-MM" : "periodKey 须为 YYYY");
         }
     }
 
