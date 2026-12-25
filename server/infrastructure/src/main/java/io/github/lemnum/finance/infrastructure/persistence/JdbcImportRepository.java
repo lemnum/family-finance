@@ -56,27 +56,37 @@ public class JdbcImportRepository implements ImportRepository {
     }
 
     @Override
-    public List<Map<String, Object>> listRules(String ledgerId) {
+    public List<Map<String, Object>> listRules(String ledgerId, String userId) {
         return db.query(
-                "SELECT id, ledger_id, rule_type, match_field, match_key, target_id FROM import_rule "
-                        + "WHERE ledger_id=? ORDER BY created_at ASC, id ASC",
-                ledgerId);
+                "SELECT id, ledger_id, rule_type, match_field, match_key, target_id, scope_user_id FROM import_rule "
+                        + "WHERE ledger_id=? AND (scope_user_id='' OR scope_user_id=?) "
+                        + "ORDER BY CASE WHEN scope_user_id='' THEN 0 ELSE 1 END, created_at ASC, id ASC",
+                ledgerId, userId);
     }
 
     @Override
-    public Map<String, Object> findRule(String ledgerId, String ruleType, String matchField, String matchKey) {
+    public Map<String, Object> findRule(String ledgerId, String ruleType, String matchField, String matchKey,
+                                        String scopeUserId) {
         return db.queryOne(
-                "SELECT id, ledger_id, rule_type, match_field, match_key, target_id FROM import_rule "
-                        + "WHERE ledger_id=? AND rule_type=? AND match_field=? AND match_key=?",
-                ledgerId, ruleType, matchField, matchKey);
+                "SELECT id, ledger_id, rule_type, match_field, match_key, target_id, scope_user_id FROM import_rule "
+                        + "WHERE ledger_id=? AND rule_type=? AND match_field=? AND match_key=? AND scope_user_id=?",
+                ledgerId, ruleType, matchField, matchKey, scopeUserId);
+    }
+
+    @Override
+    public Map<String, Object> findRuleById(String ledgerId, String id) {
+        return db.queryOne(
+                "SELECT id, ledger_id, rule_type, match_field, match_key, target_id, scope_user_id FROM import_rule "
+                        + "WHERE ledger_id=? AND id=?",
+                ledgerId, id);
     }
 
     @Override
     public void insertRule(String id, String ledgerId, String ruleType, String matchField, String matchKey,
-                           String targetId, String userId, long now) {
+                           String targetId, String scopeUserId, String userId, long now) {
         db.update("INSERT INTO import_rule(id, ledger_id, rule_type, match_field, match_key, target_id, "
-                        + "created_by_user_id, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
-                id, ledgerId, ruleType, matchField, matchKey, targetId, userId, now, now);
+                        + "scope_user_id, created_by_user_id, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                id, ledgerId, ruleType, matchField, matchKey, targetId, scopeUserId, userId, now, now);
     }
 
     @Override

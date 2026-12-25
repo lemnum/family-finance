@@ -81,11 +81,11 @@ public class ImportService {
         Target entry = targets.get(ledgerId);
         String today = Core.todayStr();
 
-        // 规则（入口账本）
+        // 规则（入口账本；共享规则 + 自己的私有规则，同键私有优先）
         Map<String, String> accountRules = new HashMap<>();
         Map<String, String> ownerRules = new HashMap<>();
         List<Map<String, Object>> categoryRules = new ArrayList<>();
-        for (Map<String, Object> r : repo.listRules(ledgerId)) {
+        for (Map<String, Object> r : repo.listRules(ledgerId, userId)) {
             String type = Rows.str(r, "rule_type");
             String field = Rows.str(r, "match_field");
             String mk = Rows.str(r, "match_key");
@@ -102,7 +102,10 @@ public class ImportService {
         categoryRules.sort(Comparator.comparingInt((Map<String, Object> r) -> {
             String k = Rows.str(r, "match_key");
             return k == null ? 0 : k.length();
-        }).reversed());
+        }).reversed().thenComparingInt(r -> {
+            String su = Rows.str(r, "scope_user_id");
+            return su == null || su.isEmpty() ? 1 : 0; // 同等长度时私有规则优先于共享规则
+        }));
 
         // 已导入行（去重）
         List<String> keys = new ArrayList<>();
@@ -507,7 +510,7 @@ public class ImportService {
     public List<Map<String, Object>> listRules(String userId, String ledgerId) {
         access.requireMember(userId, ledgerId);
         List<Map<String, Object>> out = new ArrayList<>();
-        for (Map<String, Object> r : repo.listRules(ledgerId)) out.add(ruleView(ledgerId, r));
+        for (Map<String, Object> r : repo.listRules(ledgerId, userId)) out.add(ruleView(ledgerId, r));
         return out;
     }
 
@@ -521,6 +524,13 @@ public class ImportService {
     @Transactional
     public void deleteRule(String userId, String ledgerId, String ruleId) {
         access.requireLedger(userId, ledgerId, true, "record.write");
+        Map<String, Object> existing = repo.findRuleById(ledgerId, ruleId);
+        if (existing == null) throw ApiException.of(4006, "规则不存在");
+        String scopeUser = Rows.str(existing, "scope_user_id");
+        // 他人的私有规则不暴露存在性：与「不存在」同样返回 4006
+        if (scopeUser != null && !scopeUser.isEmpty() && !scopeUser.equals(userId)) {
+            throw ApiException.of(4006, "规则不存在");
+        }
         if (repo.deleteRule(ledgerId, ruleId) == 0) throw ApiException.of(4006, "规则不存在");
     }
 
@@ -543,6 +553,12 @@ public class ImportService {
         Core.checkLen(matchKey, 64, "matchKey");
         matchKey = matchKey.trim();
         if (matchKey.isEmpty()) throw ApiException.of(1001, "matchKey 不能为空");
+        String scope = blankToNull(strOrNull(raw.get("scope")));
+        if (scope == null) scope = "shared";
+        if (!"shared".equals(scope) && !"private".equals(scope)) {
+            throw ApiException.of(1005, "scope 须为 shared 或 private");
+        }
+        String scopeUserId = "private".equals(scope) ? userId : "";
 
         if ("account".equals(ruleType)) {
             if (targetId == null) throw ApiException.of(1001, "targetId 不能为空");
@@ -555,7 +571,7 @@ public class ImportService {
         }
 
         long now = Core.now();
-        Map<String, Object> existing = repo.findRule(ledgerId, ruleType, matchField, matchKey);
+        Map<String, Object> existing = repo.findRule(ledgerId, ruleType, matchField, matchKey, scopeUserId);
         String id;
         if (existing != null) {
             id = Rows.str(existing, "id");
@@ -563,10 +579,10 @@ public class ImportService {
         } else {
             id = Core.ulid();
             try {
-                repo.insertRule(id, ledgerId, ruleType, matchField, matchKey, targetId, userId, now);
+                repo.insertRule(id, ledgerId, ruleType, matchField, matchKey, targetId, scopeUserId, userId, now);
             } catch (RuntimeException e) {
                 if (!lenient) throw ApiException.of(5002, "规则已存在");
-                Map<String, Object> again = repo.findRule(ledgerId, ruleType, matchField, matchKey);
+                Map<String, Object> again = repo.findRule(ledgerId, ruleType, matchField, matchKey, scopeUserId);
                 if (again == null) throw ApiException.of(5002, "规则已存在");
                 id = Rows.str(again, "id");
                 repo.updateRule(id, targetId, now);
@@ -579,6 +595,7 @@ public class ImportService {
         row.put("match_field", matchField);
         row.put("match_key", matchKey);
         row.put("target_id", targetId);
+        row.put("scope_user_id", scopeUserId);
         return row;
     }
 
@@ -602,6 +619,8 @@ public class ImportService {
         v.put("matchKey", Rows.str(r, "match_key"));
         v.put("targetId", targetId);
         v.put("targetName", targetName);
+        String scopeUser = Rows.str(r, "scope_user_id");
+        v.put("scope", scopeUser == null || scopeUser.isEmpty() ? "shared" : "private");
         return v;
     }
 

@@ -390,4 +390,108 @@ class ImportApiTests extends ApiTestSupport {
         assertThat(oldResp.message()).contains("第 1 行");
         assertThat(mapList(okMap("GET", "/api/ledgers/" + lidA + "/records", null, token).get("items"))).isEmpty();
     }
+
+    @Test
+    void privateRulesScopedPerUserAndOverrideShared() {
+        AdminSession admin = createAdmin("importadm3");
+        String tokA = admin.token();
+        String lid = createLedger(tokA, "规则作用域之家", null);
+        String accChange = createAccount(tokA, lid, "零钱", "third_party", null);
+        String accCash = createAccount(tokA, lid, "现金", "cash", null);
+        String accMyCard = createAccount(tokA, lid, "我的储蓄卡", "bank", "5678");
+        String catRoot = createCategory(tokA, lid, "expense", null, "餐饮");
+        String catWaimai = createCategory(tokA, lid, "expense", catRoot, "外卖");
+        String catTangs = createCategory(tokA, lid, "expense", catRoot, "堂食");
+
+        // 第二个成员 B（维护者，有 record.write）
+        Registered b = registerUser(tokA, "import-m3");
+        Map<String, Object> inv = okMap("POST", "/api/ledgers/" + lid + "/invites",
+                body("inviteeType", "username", "inviteeValue", b.username(), "presetRoleCode", "maintainer",
+                        "ttlHours", 24), tokA);
+        okMap("POST", "/api/me/ledger-invites/" + inv.get("id") + "/accept", null, b.token());
+        String tokB = b.token();
+
+        // 共享规则（缺省 scope=shared）：零钱 → 零钱账户；关键词「美团」→ 外卖
+        Map<String, Object> sharedAcc = okMap("POST", "/api/ledgers/" + lid + "/import-rules",
+                body("ruleType", "account", "matchField", "pay_method", "matchKey", "零钱", "targetId", accChange), tokA);
+        assertThat(str(sharedAcc.get("scope"))).isEqualTo("shared");
+        okMap("POST", "/api/ledgers/" + lid + "/import-rules",
+                body("ruleType", "category", "matchField", "keyword", "matchKey", "美团", "targetId", catWaimai), tokA);
+
+        // A 的私有规则：招商银行(5678) → 我的储蓄卡（仅 A 可见可命中）
+        Map<String, Object> privA = okMap("POST", "/api/ledgers/" + lid + "/import-rules",
+                body("ruleType", "account", "matchField", "pay_method", "matchKey", "招商银行(5678)", "targetId", accMyCard,
+                        "scope", "private"), tokA);
+        assertThat(str(privA.get("scope"))).isEqualTo("private");
+        String privAId = str(privA.get("id"));
+
+        // B 的私有规则：与共享同键（零钱 / 美团），命中时覆盖共享；同键再次保存为覆盖不新增
+        Map<String, Object> privBAcc = okMap("POST", "/api/ledgers/" + lid + "/import-rules",
+                body("ruleType", "account", "matchField", "pay_method", "matchKey", "零钱", "targetId", accCash,
+                        "scope", "private"), tokB);
+        assertThat(str(privBAcc.get("scope"))).isEqualTo("private");
+        okMap("POST", "/api/ledgers/" + lid + "/import-rules",
+                body("ruleType", "account", "matchField", "pay_method", "matchKey", "零钱", "targetId", accCash,
+                        "scope", "private"), tokB);
+        okMap("POST", "/api/ledgers/" + lid + "/import-rules",
+                body("ruleType", "category", "matchField", "keyword", "matchKey", "美团", "targetId", catTangs,
+                        "scope", "private"), tokB);
+
+        // 列表可见性：A 只看到共享 2 + 自己私有 1；B 看到共享 2 + 自己私有 2
+        List<Map<String, Object>> rulesA = okList("GET", "/api/ledgers/" + lid + "/import-rules", null, tokA);
+        assertThat(rulesA).hasSize(3);
+        assertThat(rulesA).noneMatch(r -> "招商银行(5678)".equals(r.get("matchKey")) && !privAId.equals(r.get("id")));
+        assertThat(rulesA).noneMatch(r -> "零钱".equals(r.get("matchKey")) && "private".equals(r.get("scope")));
+        List<Map<String, Object>> rulesB = okList("GET", "/api/ledgers/" + lid + "/import-rules", null, tokB);
+        assertThat(rulesB).hasSize(4);
+        assertThat(rulesB).noneMatch(r -> "招商银行(5678)".equals(r.get("matchKey")));
+        assertThat(rulesB).anyMatch(r -> "零钱".equals(r.get("matchKey")) && "shared".equals(r.get("scope"))
+                && accChange.equals(r.get("targetId")));
+        assertThat(rulesB).anyMatch(r -> "零钱".equals(r.get("matchKey")) && "private".equals(r.get("scope"))
+                && accCash.equals(r.get("targetId")));
+
+        // 同一账单：A 预览命中共享规则；B 预览私有规则覆盖共享规则
+        byte[] csv = wechatCsv(today + " 12:30:45,商户消费,美团,订单A,支出,¥38.50,零钱,支付成功,7200001,M301,");
+        Resp pvA = multipartPreview(tokA, lid, "wechat", null, "bill.csv", csv);
+        assertThat(pvA.status()).as(pvA.message()).isEqualTo(200);
+        Map<String, Object> itemA = mapList(map(pvA.data()).get("items")).get(0);
+        assertThat(str(itemA.get("fromAccountId"))).isEqualTo(accChange);
+        assertThat(str(itemA.get("categoryId"))).isEqualTo(catWaimai);
+
+        Resp pvB = multipartPreview(tokB, lid, "wechat", null, "bill.csv", csv);
+        assertThat(pvB.status()).as(pvB.message()).isEqualTo(200);
+        Map<String, Object> itemB = mapList(map(pvB.data()).get("items")).get(0);
+        assertThat(str(itemB.get("fromAccountId"))).isEqualTo(accCash);
+        assertThat(str(itemB.get("categoryId"))).isEqualTo(catTangs);
+
+        // 删除：B 不能删 A 的私有规则（不暴露存在性，4006）；A 可以删自己的私有规则
+        fail("DELETE", "/api/ledgers/" + lid + "/import-rules/" + privAId, null, tokB, 404, 4006);
+        okEmpty("DELETE", "/api/ledgers/" + lid + "/import-rules/" + privAId, null, tokA);
+
+        // scope 非法 → 1005
+        fail("POST", "/api/ledgers/" + lid + "/import-rules",
+                body("ruleType", "owner", "matchField", "pay_method", "matchKey", "招商银行(5678)", "targetId", null,
+                        "scope", "team"), tokA, 400, 1005);
+
+        // remember 带 scope=private：只对保存人 B 生效，A 的列表看不到
+        Map<String, Object> ci = new LinkedHashMap<>();
+        ci.put("ledgerId", lid);
+        ci.put("externalKey", "no:7200001:o");
+        ci.put("externalNo", "7200001");
+        ci.put("action", "expense");
+        ci.put("date", today);
+        ci.put("amount", 3850);
+        ci.put("categoryId", catTangs);
+        ci.put("fromAccountId", accCash);
+        Map<String, Object> res = okMap("POST", "/api/ledgers/" + lid + "/imports",
+                body("source", "wechat", "items", List.of(ci), "remember", List.of(
+                        body("ruleType", "account", "matchField", "pay_method", "matchKey", "现金", "targetId", accCash,
+                                "scope", "private"))), tokB);
+        assertThat(num(res.get("imported"))).isEqualTo(1);
+        List<Map<String, Object>> rulesA2 = okList("GET", "/api/ledgers/" + lid + "/import-rules", null, tokA);
+        assertThat(rulesA2).noneMatch(r -> "现金".equals(r.get("matchKey")));
+        List<Map<String, Object>> rulesB2 = okList("GET", "/api/ledgers/" + lid + "/import-rules", null, tokB);
+        assertThat(rulesB2).anyMatch(r -> "现金".equals(r.get("matchKey")) && "private".equals(r.get("scope"))
+                && accCash.equals(r.get("targetId")));
+    }
 }

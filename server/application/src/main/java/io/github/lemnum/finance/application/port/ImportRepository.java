@@ -18,14 +18,18 @@ public interface ImportRepository {
     /** 账本 active 类别：id, direction, parent_id, name, sort_order。 */
     List<Map<String, Object>> listCategories(String ledgerId);
 
-    // ---------- 映射记忆规则 ----------
+    // ---------- 映射记忆规则（scopeUserId = "" 账本共享；非空 = 仅该用户） ----------
 
-    List<Map<String, Object>> listRules(String ledgerId);
+    /** 账本内对 userId 可见可用的规则：共享规则在前、自己的私有规则在后（后者覆盖同键共享规则）。 */
+    List<Map<String, Object>> listRules(String ledgerId, String userId);
 
-    Map<String, Object> findRule(String ledgerId, String ruleType, String matchField, String matchKey);
+    Map<String, Object> findRule(String ledgerId, String ruleType, String matchField, String matchKey,
+                                 String scopeUserId);
+
+    Map<String, Object> findRuleById(String ledgerId, String id);
 
     void insertRule(String id, String ledgerId, String ruleType, String matchField, String matchKey, String targetId,
-                    String userId, long now);
+                    String scopeUserId, String userId, long now);
 
     void updateRule(String id, String targetId, long now);
 

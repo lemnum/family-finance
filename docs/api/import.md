@@ -72,7 +72,8 @@
 ```
 
 - `targets`：入口账本 + 当前用户有 `record.write` 且 `status='active'` 的其他账本（`isEntry` 标入口）；`accounts` 仅 `active`；`members` 为 active 成员；`categories` 仅**末级**类别（`path` 为「父/子」全路径）。
-- `payMethods`：账单里出现的支付方式聚合（按首次出现顺序；`key` 为空串表示未注明，`label` 展示用）；`accountId` 是建议映射账户，映射区可整体改并「记住」（写入 `import_rule`）。
+- `payMethods`：账单里出现的支付方式聚合（按首次出现顺序；`key` 为空串表示未注明，`label` 展示用）；`accountId` 是建议映射账户，映射区可整体改并「记住」（写入 `import_rule`，可选 `scope=private` 仅自己可用）。
+- 规则作用域：预览只套用**入口账本的共享规则（`scope=shared`）+ 当前用户自己的私有规则（`scope=private`）**；同一 `(ruleType, matchField, matchKey)` 两者并存时**私有优先**；其他成员的私有规则不可见也不生效。
 - `stats`：`included` 计入行数；`blocked` = 有 `issues` 的行数；`duplicate` = 带 `duplicate` flag 的行数；`expenseCount/incomeCount/transferCount/refundCount` 只统计 `included=true` 的行，`expenseTotal/incomeTotal` 为其金额合计（分）；`skipCount` 为 `action='skip'` 的行数。
 - 预览**不写任何表**：草稿（含用户后续编辑）由客户端持有，提交时整批上传。
 
@@ -101,13 +102,13 @@
 
 - `included = issues 为空 && !duplicate && !prevSkipped && action != 'skip'`（预览初始判定；客户端可按用户编辑重算）。
 
-**初始建议（服务端按入口账本规则 + 主数据推断，客户端可任意改）**
+**初始建议（服务端按入口账本规则 + 主数据推断，客户端可任意改；规则命中顺序为共享规则 → 自己的私有规则覆盖同键，再走主数据匹配）**
 
 | 字段 | 顺序 |
 |---|---|
 | 账户（`fromAccountId` 支出/转账，`toAccountId` 收入） | ① `account` 规则（`pay_method` 精确等于 `payMethod`）② 支付方式尾号 4 位匹配账户 `tailNo` ③ 去 `(xxxx)` 后与账户名精确 ④ 去 `(xxxx)` 后与账户名互相包含（去空格后的规范化） |
 | 转账 `toAccountId` | 在 `counterparty/goods/platformType/remark` 文本中出现的另一个账户名（规范化后最长匹配，不能等于 `fromAccountId`） |
-| 类别（支出 / 收入） | ① `category` 规则（`keyword` 为对应文本字段包含关系，按 `matchKey` 长度降序优先；方向须与行一致）② 支付宝 `交易分类` 平台分类名等于某末级类别名 ③ `goods` 包含某末级类别名（最长优先）；支出与收入分别只在对应方向末级里找 |
+| 类别（支出 / 收入） | ① `category` 规则（`keyword` 为对应文本字段包含关系，按 `matchKey` 长度降序优先、等长时私有规则先于共享规则；方向须与行一致）② 支付宝 `交易分类` 平台分类名等于某末级类别名 ③ `goods` 包含某末级类别名（最长优先）；支出与收入分别只在对应方向末级里找 |
 | 归属人 `ownerUserId` | `owner` 规则（`pay_method` 精确）→ 命中且 `targetId=null` 表示公共；否则默认当前导入人 |
 | `remark` | `goods` 优先，否则 `counterparty`，否则 `platformType`；截断 200 字 |
 | 退款行 | 类别 / 归属人 / 入账账户留空 = 入账时继承原单；`refundOfKey` 为原支出行的 `externalKey` |
@@ -157,7 +158,7 @@
 | `items[].ownerUserId` | 可空 = 公共；须目标账本 active 成员（`1006`）；退款缺省继承原单 |
 | `items[].remark` | ≤200（`1004`） |
 | `items[].refundOfKey` | `refund` 必填：原支出的 `externalKey`（优先本批已入账的支出，其次该账本该来源已导入且未 skip 的支出；找不到 `1010`） |
-| `remember[]` | 可选，规则同 §3（`ledgerId` 可空 = 入口账本）；**宽松模式**：非法条目静默忽略，不影响已入账 |
+| `remember[]` | 可选，规则字段同 §4（`ledgerId` 可空 = 入口账本；`scope` 缺省 `shared`，`private` 仅保存人自己可见可用）；**宽松模式**：非法条目（含 `scope` 非法）静默忽略，不影响已入账 |
 
 - 行为（单事务）：
   1. 逐行按 `ledgerId + "|" + externalKey` 去重：批内重复、或目标账本该来源已有非 skip 的 `import_item` → 不计入也不报错，计 `duplicate`（**即使该行 `action=skip`**，已入账行再次提交仍按重复计，不会被改写）。
@@ -184,13 +185,15 @@
 ## 3. `GET /api/ledgers/{ledgerId}/import-rules`（规则列表）
 
 - 权限：`账本: 成员`（所有 active 成员可读）。
-- 响应：`data` 为数组（不分页，按 `rule_type, match_key` 排）：
+- 响应：`data` 为数组（不分页，共享规则在前、自己的私有规则在后，各自按 `created_at, id` 排）：
 
 ```json
 [{ "id": "01J...", "ruleType": "account", "matchField": "pay_method", "matchKey": "招商银行(1234)",
-   "targetId": "01J...", "targetName": "招商银行" }]
+   "targetId": "01J...", "targetName": "招商银行", "scope": "shared" }]
 ```
 
+- **可见范围**：共享规则（`scope=shared`）+ 当前用户自己的私有规则（`scope=private`）；其他成员保存的私有规则既不返回，也不参与预览建议。
+- `scope`：`shared` = 账本共享（所有成员可见、命中）；`private` = 仅保存人自己可见、命中。
 - `ruleType`：`account`（支付方式→账户）/ `category`（关键词→类别）/ `owner`（支付方式→归属人，`targetId=null` 表示「公共」，`targetName=null`）。
 - `targetName` 取当前值快照；目标被删/停用时为 `null`（规则保留但不再生效）。
 - 错误：`4001` 非成员。
@@ -198,20 +201,22 @@
 ## 4. `POST /api/ledgers/{ledgerId}/import-rules`（新增 / 覆盖一条规则）
 
 - 权限：`账本: record.write`；归档 `3008`。
-- 请求：`{ ruleType, matchField, matchKey, targetId }`
+- 请求：`{ ruleType, matchField, matchKey, targetId, scope? }`
   - `ruleType=account` ⇒ `matchField` 必须 `pay_method`，`targetId` 必填且为 active 账户（`1001`/`1006`）；
   - `ruleType=category` ⇒ `matchField` 必须 `keyword`，`targetId` 必填且为末级类别（`1001`/`1006`）；
   - `ruleType=owner` ⇒ `matchField` 可 `pay_method`，`targetId` 可空（公共）或 active 成员 userId；
-  - `matchKey` 必填、trim 后非空、≤64 字（`1001`/`1004`）。
-- 唯一键 `(ledgerId, ruleType, matchField, matchKey)`：**同键覆盖**（更新 `targetId` / `updatedAt`，不新增行，保留原 `id`）。
-- 响应：规则视图（同 §3 元素，含 `id`）。
-- 错误：`1001` 缺字段；`1004` 超长；`1005` 枚举 / 字段组合非法（如 account+keyword）；`1006` 目标账户/类别/成员不存在或停用；`3006`/`3008`/`4001`；并发插入冲突 `5002`。
+  - `matchKey` 必填、trim 后非空、≤64 字（`1001`/`1004`）；
+  - `scope` 可空（缺省 `shared`）：`shared` 账本共享；`private` 仅保存人自己可见、命中，保存人须有 `record.write`；其他值 `1005`。
+- 唯一键 `(ledgerId, scopeUserId, ruleType, matchField, matchKey)`（`scopeUserId` 空串 = 共享）：**同键同作用域覆盖**（更新 `targetId` / `updatedAt`，不新增行，保留原 `id`）；同一键可同时有一条共享规则与各成员各自的私有规则。
+- 响应：规则视图（同 §3 元素，含 `id` 与 `scope`）。
+- 错误：`1001` 缺字段；`1004` 超长；`1005` 枚举 / 字段组合 / `scope` 非法（如 account+keyword）；`1006` 目标账户/类别/成员不存在或停用；`3006`/`3008`/`4001`；并发插入冲突 `5002`。
 
 ## 5. `DELETE /api/ledgers/{ledgerId}/import-rules/{ruleId}`（删除规则）
 
 - 权限：`账本: record.write`；归档 `3008`。
+- 可删范围：共享规则（任意有 `record.write` 的成员可删）或**自己**的私有规则；其他成员的私有规则与「不存在」同样返回 `404/4006`（不暴露存在性）。
 - 响应：`data: null`。
-- 错误：`404/4006` 规则不存在或不属于该账本；`3006`/`3008`/`4001`。
+- 错误：`404/4006` 规则不存在、不属于该账本，或为其他成员的私有规则；`3006`/`3008`/`4001`。
 
 ---
 
@@ -225,5 +230,5 @@
 | 退款行反查原单 | 只认同一账本、同一来源、`external_no` 相等的已导入支出；跨月退款（原单在更早月份已导入）靠 `import_item` 的 `external_no` 索引命中；原单在本批内则靠批内映射 |
 | 已入账行不重复 | `import_item` 唯一 `(ledger_id, source, external_key)`；已入账行再次提交计 `duplicate` 并跳过 |
 | 改目标账本 | 客户端做同名重映射（类别/账户按 `name` 或 `path` 匹配到目标账本的同名项，匹配不到则置空让用户选）；服务端只按提交值校验 |
-| 记忆规则 | `import_rule` 仅在预览时作用于**入口账本**；改到其他账本的行由客户端在切换时重算/提示 |
+| 记忆规则 | `import_rule` 仅在预览时作用于**入口账本**；范围为「账本共享 + 自己的私有」，同键私有优先；改到其他账本的行由客户端在切换时重算/提示 |
 | 账单样例 / 格式变动 | 微信新版若导出 xlsx（含说明行）也支持；支付宝旧版 GBK CSV 支持；旧版 `.xls` 不支持 |
