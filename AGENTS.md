@@ -131,8 +131,21 @@ server:bootstrap ──▶ server:{adaptor, application, infrastructure}
 | 新增跨 feature 复用组件 | `client:ui:components` |
 | 主题/颜色/字体/资源 | `client:ui:theme` |
 | 平台能力适配（相机/相册/文件等） | 各平台 `app:*` 宿主壳 |
-| 测试 | `common:*` 的 `commonTest`；`server:infrastructure/src/test`；端到端 API/流程测试放 `server:bootstrap/src/test` |
+| 测试 | 单元测试进 `common:*` 的 `commonTest` 与 `server:{application,adaptor,infrastructure}/src/test`；端到端 API 测试进 `server:bootstrap/src/test`（详见 §2.8） |
 | AI 过程文件、脚本、抓包、日志、临时文件 | 工作区 `../ai_agents/` 对应子目录，不进本仓库 |
+
+### 2.8 测试落位与验收口径
+
+| 层 | 位置与框架 | 覆盖对象 |
+|---|---|---|
+| 共享内核 | `common/{domain,api,business}/src/commonTest`（kotlin.test） | 值对象、规则、错误码目录、契约视图的边界用例 |
+| 后端单元测试 | `server/{application,adaptor,infrastructure}/src/test`（JUnit 5 + AssertJ，不起 Spring 容器） | `application/domain` 工具（`Core`/`Body`/`Rows`/`Security`/`JsonUtil`/`RecordDraft`）、adaptor 包装/异常映射/`AuthFilter`、infrastructure `Jdbc*` 持久化 |
+| 后端接口测试 | `server/bootstrap/src/test`（`@SpringBootTest(RANDOM_PORT)` + `@ActiveProfiles("test")`） | 按 `docs/api/*.md` 分域验 HTTP 契约：成功路径 + 至少一个错误码/越权路径；公共支撑见 `ApiTestSupport`（造管理员/普通用户、验证码解析、响应壳断言） |
+| 小程序 | `../miniprogram/test/*.test.js`（`node --test`，无第三方依赖） | `utils/` 的金额/月份/类别/展示行/请求封装/接口路径 |
+
+- 新增或修改接口时，必须同步补 `server:bootstrap` 的 HTTP 用例（不能只测 service）。
+- 接口用例共享同一 SQLite 测试库与 `system_config`：改动配置、角色模板或注册邀请的用例要自行恢复默认（如 `registration_open=false`、`registration_invite_channels=code,phone`、模板 `category.write=0`），避免污染其他用例。
+- 验收以实际执行结果为准：按 `../ai_agents/README-本机环境与过程手册.md` 跑全量测试，以 `*/build/test-results/*/TEST-*.xml` 的 `tests/failures/errors` 计数，不把 UP-TO-DATE 或编译通过当验收。
 
 ## 3. 边界
 

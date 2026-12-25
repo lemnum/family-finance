@@ -112,6 +112,13 @@ PRAGMA 写进 JDBC URL、Hikari 池大小 1、库文件目录由 `main()` 在 `r
 **建表脚本只放 `server/infrastructure/src/main/resources/db/migration`**，只追加不修改。
 Boot 4 必须显式引 `spring-boot-flyway` 模块，只引 `flyway-core` 不会触发迁移。
 
+## 5.2 测试分层
+
+- **单元测试**：`common:*` 的 `commonTest`（值对象/规则/错误码/契约）与 `server/application`、`server/adaptor`、`server/infrastructure` 的 `src/test`（纯 JUnit 5 + AssertJ，不启动 Spring；持久化测试用 `jdbc:sqlite::memory:` 建临时表验证 `Jdbc*Repository` 的 SQL 口径）。
+- **接口测试**：`server/bootstrap/src/test`，`@SpringBootTest(RANDOM_PORT)` + `@ActiveProfiles("test")`，经真实 HTTP 调 `docs/api/*.md` 的接口（`ApiFlowTests` 走全流程，其余按域分文件：`AuthProfileApiTests`、`MasterCrudApiTests`、`StatsPlanApiTests`、`AdminApiTests` 等），公共造数与断言在 `ApiTestSupport`。
+- **小程序测试**：`../miniprogram/test/*.test.js`，用 Node 内置 `node:test` 测 `utils/` 纯函数与请求封装（`wx` / `getApp` 用全局 stub），`node --test` 运行，不进小程序包。
+- 边界：接口测试共享同一测试库，涉及 `system_config`、角色模板、注册邀请的用例必须恢复默认值；新增接口必须同时补接口测试（成功 + 错误码）。
+
 ## 6. 新增模块的三步
 
 1. `settings.gradle.kts` 中 `include(":a:b")`；
