@@ -9,6 +9,8 @@ import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.multipart.MultipartException;
 
 /** 统一异常 → ApiResponse（HTTP 状态按 code 千位段映射）。 */
 @RestControllerAdvice
@@ -24,6 +26,14 @@ public class GlobalExceptionHandler {
             MethodArgumentTypeMismatchException.class})
     public ResponseEntity<ApiResponse<Void>> handleBadRequest(Exception e) {
         return ResponseEntity.badRequest().body(ApiResponse.error(1001, "参数缺失或格式错误"));
+    }
+
+    @ExceptionHandler(MultipartException.class)
+    public ResponseEntity<ApiResponse<Void>> handleMultipart(MultipartException e) {
+        if (e instanceof MaxUploadSizeExceededException || e.getCause() instanceof MaxUploadSizeExceededException) {
+            return ResponseEntity.badRequest().body(ApiResponse.error(1032, "文件不能超过 10MB"));
+        }
+        return ResponseEntity.badRequest().body(ApiResponse.error(1001, "上传内容格式错误"));
     }
 
     @ExceptionHandler(Exception.class)

@@ -1,7 +1,7 @@
 # 接口契约（V1 · 已实现）
 
 本目录是服务端 HTTP/JSON 契约：字段、错误码、权限、事务后置条件与 `docs/db/schema.md`、`docs/domain/domain-model.md` 一一对应。
-**实现状态**：本目录 98 个接口已全部在 `server:adaptor`（控制器 + L1 鉴权）、`server:application`（领域规则与用例）、`server:infrastructure`（SQLite/JDBC 端口实现）落地，另有 `GET /api/health`（不参与统一包装）保留；接口冒烟测试通过（登录 → 建账 → 类别/账户/记录/退款/负债/资产提取/计划滚动/预算/统计/邀请/链校验）。后续改动先改本契约再改代码。
+**实现状态**：本目录 103 个接口已全部在 `server:adaptor`（控制器 + L1 鉴权）、`server:application`（领域规则与用例）、`server:infrastructure`（SQLite/JDBC 端口实现）落地，另有 `GET /api/health`（不参与统一包装）保留；接口冒烟测试通过（登录 → 建账 → 类别/账户/记录/退款/负债/资产提取/计划滚动/预算/统计/邀请/链校验/账单导入）。后续改动先改本契约再改代码。
 
 **客户端范围（本期定）**：前端先只实现独立小程序 `../miniprogram/`（原生 WXML/JS，`utils/request.js` 发 `wx.request`）；
 Kuikly `client/*`、`common:api` 本期**不实现**，将来按本契约迁移。因此契约只依赖 HTTP + JSON，不绑定任何客户端框架，也不暴露数据库结构。
@@ -15,7 +15,8 @@ Kuikly `client/*`、`common:api` 本期**不实现**，将来按本契约迁移�
 | [records.md](records.md) | 记一笔（含退款）、明细列表（有效态 / 审计全量）、逻辑单详情（冲红链）、修改、删除 | 5 |
 | [plan-budget.md](plan-budget.md) | 长期计划（含暂停 / 恢复 / 结束）、按期预设、唯一待办（确认 / 跳过 / 编辑）、预算 | 17 |
 | [stats.md](stats.md) | 首页汇总、统计汇总 / 分类 / 趋势 / 人员 / 财产 / 预算对比、配置事件、链校验 | 9 |
-| **合计** | 另加 `GET /api/health`（现状保留，不参与包装） | **98** |
+| [import.md](import.md) | 微信 / 支付宝账单文件预览解析、确认入账（整批事务、去重、跨账本）、映射记忆规则增删查 | 5 |
+| **合计** | 另加 `GET /api/health`（现状保留，不参与包装） | **103** |
 
 ---
 
@@ -90,6 +91,7 @@ Authorization: Bearer <token>
 | 时间戳 | UTC 毫秒整数（`createdAt` / `expireAt` / `joinedAt` 等） |
 | 业务日期 | `"YYYY-MM-DD"`（`businessDate` / `startDate` / `endDate` / `periodKey`）；合法范围 `[账本创建日, 今天]`，按 `Asia/Shanghai` 取今天 |
 | 金额 | 整数分（`amount` / `balance` / `costAmount` 等）；前端 ÷100 展示；写请求须为正整数（冲红由服务端生成） |
+| 上传 | 账单导入预览为 `multipart/form-data`（`file` + 表单字段），单文件 ≤ 10MB；其余接口一律 JSON |
 | 布尔 | JSON `true` / `false`（DB 存 0/1） |
 | 枚举 | 小写下划线或点分字符串，见各接口；未知枚举 `1005` |
 | JSON 字段名 | camelCase；DB 列 snake_case |
@@ -140,6 +142,7 @@ Authorization: Bearer <token>
 | 1020 | 必填快照字段缺失（如收入/支出/退款缺 `categoryId`；提取缺收款账户） |
 | 1030 | 注册邀请渠道未开放或与参数不匹配 |
 | 1031 | 系统配置键不允许修改或值类型/范围非法 |
+| 1032 | 导入文件无法解析（格式不支持 / 无表头 / 密码错误 / 超过 10MB 或 5000 行） |
 
 ### 2xxx · HTTP 401 · 登录与凭证
 
@@ -299,5 +302,6 @@ Authorization: Bearer <token>
 | 计划 / 预算变更不写事件、审计页不可见 | [stats.md](stats.md) §2（events 只含配置层） |
 | 两维度权限、管理员自举 / 下限 / 密码登录 | [auth.md](auth.md)、[admin.md](admin.md)、[ledger.md](ledger.md) |
 | 登录判定沿用 daily | [auth.md](auth.md) §1 |
+| 微信 / 支付宝账单手动导入（预览 / 批量改 / 入账 / 去重 / 规则） | [import.md](import.md) |
 
 > 发现契约与需求 / schema 冲突时：以需求为准改契约与 schema，再改代码；三者版本号同步递增。

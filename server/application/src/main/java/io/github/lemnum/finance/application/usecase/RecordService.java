@@ -311,44 +311,66 @@ public class RecordService {
     // ---------------- 退款 ----------------
 
     private Map<String, Object> createRefund(AccessService.LedgerCtx ctx, String userId, Body b) {
-        String ledgerId = ctx.ledgerId();
-        Map<String, Object> orig = resolveRefundOriginal(ledgerId, b.optStr("refundOf"));
-        String refundOf = Rows.str(orig, "logical_record_id");
-        long amount = requirePositiveAmount(b.get("amount"));
-        String date = b.optStr("businessDate");
-        if (date == null) throw ApiException.of(1003, "业务日期不能为空");
-        Core.requireBusinessDate(date, Rows.lng(ctx.ledger(), "created_at", 0), 1003);
-        String remark = b.optStr("remark");
-        Core.checkLen(remark, Limits.REMARK, "备注");
+        Map<String, Object> v = new LinkedHashMap<>();
+        if (b.has("fromAccountId")) v.put("fromAccountId", b.get("fromAccountId"));
+        if (b.has("categoryId")) v.put("categoryId", b.optStr("categoryId"));
+        if (b.has("amount")) v.put("amount", b.get("amount"));
+        if (b.has("businessDate")) v.put("businessDate", b.optStr("businessDate"));
+        if (b.has("remark")) v.put("remark", b.optStr("remark"));
+        if (b.has("ownerUserId")) v.put("ownerUserId", b.optStr("ownerUserId"));
+        if (b.has("tagIds")) v.put("tagIds", b.optStringList("tagIds"));
+        if (b.has("toAccountId")) v.put("toAccountId", b.optStr("toAccountId"));
+        if (b.has("assetId")) v.put("assetId", b.optStr("assetId"));
+        if (b.has("liabilityId")) v.put("liabilityId", b.optStr("liabilityId"));
+        RecordDraft d = buildRefundDraft(ctx, userId, b.optStr("refundOf"), v, Core.ulid());
+        return support.recordView(support.append(ctx.ledgerId(), d));
+    }
 
-        if (b.get("fromAccountId") != null) throw ApiException.of(1007, "退款不能填转出账户");
-        String reqCategory = b.optStr("categoryId");
-        if (reqCategory != null && !reqCategory.equals(Rows.str(orig, "category_id"))) {
+    /**
+     * 退款草稿（POST /records 退款 与 账单导入共用）；v 里缺省（或为 null）的字段继承原单。
+     * 校验口径与 createRefund 逐条一致。
+     */
+    private RecordDraft buildRefundDraft(AccessService.LedgerCtx ctx, String userId, String refundOfLogical,
+                                         Map<String, Object> v, String operationId) {
+        String ledgerId = ctx.ledgerId();
+        Map<String, Object> orig = resolveRefundOriginal(ledgerId, refundOfLogical);
+        if (v.get("fromAccountId") != null) throw ApiException.of(1007, "退款不能填转出账户");
+        String reqCategory = v.get("categoryId") == null ? null : String.valueOf(v.get("categoryId"));
+        if (reqCategory != null && !reqCategory.isEmpty() && !reqCategory.equals(Rows.str(orig, "category_id"))) {
             throw ApiException.of(1010, "退款类别须继承原支出，不可修改");
         }
-        long existing = support.refundedAmount(ledgerId, refundOf);
+        long amount = requirePositiveAmount(v.get("amount"));
+        String date = v.get("businessDate") == null ? null : String.valueOf(v.get("businessDate"));
+        if (date == null) throw ApiException.of(1003, "业务日期不能为空");
+        Core.requireBusinessDate(date, Rows.lng(ctx.ledger(), "created_at", 0), 1003);
+        String remark = v.get("remark") == null ? null : String.valueOf(v.get("remark"));
+        Core.checkLen(remark, Limits.REMARK, "备注");
+
+        long existing = support.refundedAmount(ledgerId, refundOfLogical);
         long origAmount = Rows.lng(orig, "amount", 0);
         if (existing + amount > origAmount) throw ApiException.of(1010, "累计退款不能超过原支出金额");
 
-        String ownerId = b.optStr("ownerUserId");
-        if (ownerId == null) ownerId = Rows.str(orig, "owner_user_id");
+        String ownerId = v.get("ownerUserId") == null ? Rows.str(orig, "owner_user_id") : String.valueOf(v.get("ownerUserId"));
         String ownerName = null;
         if (ownerId != null) ownerName = access.displayName(lookup.memberUser(ledgerId, ownerId));
 
-        List<String> tagIds = b.optStringList("tagIds");
+        List<String> tagIds = null;
+        if (v.get("tagIds") instanceof List<?> l) {
+            tagIds = new ArrayList<>();
+            for (Object o : l) if (o != null) tagIds.add(String.valueOf(o));
+        }
         if (tagIds == null) {
             tagIds = new ArrayList<>();
             for (Map<String, Object> t : JsonUtil.mapList(Rows.str(orig, "tag_snapshots_json"))) tagIds.add(String.valueOf(t.get("id")));
         }
         lookup.validateTags(ledgerId, tagIds);
 
-        String toAccountId = b.optStr("toAccountId");
-        if (toAccountId == null) toAccountId = Rows.str(orig, "from_account_id");
+        String toAccountId = v.get("toAccountId") == null ? Rows.str(orig, "from_account_id") : String.valueOf(v.get("toAccountId"));
         Map<String, Object> toAcc = toAccountId == null ? null : lookup.activeAccount(ledgerId, toAccountId);
-
-        String liabilityId = b.optStr("liabilityId");
-        if (liabilityId == null) liabilityId = Rows.str(orig, "liability_id");
+        String liabilityId = v.get("liabilityId") == null ? Rows.str(orig, "liability_id") : String.valueOf(v.get("liabilityId"));
         Map<String, Object> liability = liabilityId == null ? null : lookup.activeLiability(ledgerId, liabilityId);
+        String assetId = v.get("assetId") == null ? Rows.str(orig, "asset_id") : String.valueOf(v.get("assetId"));
+        Map<String, Object> asset = assetId == null ? null : lookup.activeAsset(ledgerId, assetId);
 
         RecordDraft d = new RecordDraft();
         d.id = Core.ulid();
@@ -356,8 +378,8 @@ public class RecordService {
         d.businessType = "refund";
         d.recordRole = "normal";
         d.logicalRecordId = Core.ulid();
-        d.operationId = Core.ulid();
-        d.refundOf = refundOf;
+        d.operationId = operationId;
+        d.refundOf = Rows.str(orig, "logical_record_id");
         d.actorUserId = userId;
         d.actorNameSnapshot = access.displayName(access.user(userId));
         d.ownerUserId = ownerId;
@@ -371,12 +393,9 @@ public class RecordService {
             d.toAccountNameSnapshot = Rows.str(toAcc, "name");
             d.toAccountTailSnapshot = Rows.str(toAcc, "tail_no");
         }
-        String assetId = b.optStr("assetId");
-        if (assetId == null) assetId = Rows.str(orig, "asset_id");
-        if (assetId != null) {
-            Map<String, Object> a = lookup.activeAsset(ledgerId, assetId);
+        if (asset != null) {
             d.assetId = assetId;
-            d.assetNameSnapshot = Rows.str(a, "name");
+            d.assetNameSnapshot = Rows.str(asset, "name");
         }
         if (liability != null) {
             d.liabilityId = liabilityId;
@@ -386,7 +405,22 @@ public class RecordService {
         d.businessDate = date;
         d.createdAt = Core.now();
         d.remarkSnapshot = remark;
-        return support.recordView(support.append(ledgerId, d));
+        return d;
+    }
+
+    /** 导入用：按归一后的值构建 normal 草稿（校验口径同 POST /records，不写库）。 */
+    RecordDraft buildImportDraft(AccessService.LedgerCtx ctx, String userId, String type,
+                                 Map<String, Object> values, String operationId) {
+        RecordDraft d = buildValidatedDraft(ctx, userId, type, values, null, true);
+        d.recordRole = "normal";
+        d.operationId = operationId;
+        return d;
+    }
+
+    /** 导入用：按归一后的值构建退款草稿（不写库；原单须为本账本有效支出）。 */
+    RecordDraft buildImportRefundDraft(AccessService.LedgerCtx ctx, String userId, String refundOfLogicalId,
+                                       Map<String, Object> values, String operationId) {
+        return buildRefundDraft(ctx, userId, refundOfLogicalId, values, operationId);
     }
 
     private Map<String, Object> resolveRefundOriginal(String ledgerId, String refundOf) {

@@ -25,6 +25,10 @@ dependencies {
     // 运行时是 SQLite 单文件库；驱动只出现在运行期，编译期代码不感知具体数据库
     runtimeOnly(libs.sqlite.jdbc)
 
+    // 账单导入文件读取：解密微信/支付宝导出的加密 zip（ZipCrypto / AES）。解析逻辑在 application，
+    // 技术实现（zip / xlsx / csv 解码）只放在 infrastructure 的 BillFileReader 实现里。
+    implementation(libs.zip4j)
+
     // 内容审核要读腾讯云返回的 JSON。版本由 boot BOM 管，不写版本号。
     // 注意是 **Jackson 3**（group 从 com.fasterxml.jackson.core 换成 tools.jackson.core，
     // 包名 tools.jackson.*）——Boot 4.2 已经整体迁到 3.x，引 2.x 会与容器里那份并存、

@@ -2,7 +2,7 @@
 
 > 依据：`../../ai_agents/docs/00-需求梳理-家庭记账V1.md`（V2.1 校订版）  
 > 状态：表设计已落为迁移；本文定义结构与约束，迁移脚本与本文一一对应。  
-> 迁移脚本落点：`server/infrastructure/src/main/resources/db/migration/`（Flyway，只追加不修改）：`V1__init.sql`（全部表/约束/索引/触发器）、`V2__seed_rbac.sql`（RBAC 种子，对应 `seed.sql` 的 INSERT 部分）；`V3`–`V5` 为增量迁移（V5 给 `ledger_invite` 增加 `remark` 列）。
+> 迁移脚本落点：`server/infrastructure/src/main/resources/db/migration/`（Flyway，只追加不修改）：`V1__init.sql`（全部表/约束/索引/触发器）、`V2__seed_rbac.sql`（RBAC 种子，对应 `seed.sql` 的 INSERT 部分）；`V3`–`V5` 为增量迁移（V5 给 `ledger_invite` 增加 `remark` 列）；`V6__import_bill.sql` 为账单导入三表（`import_batch` / `import_item` / `import_rule`，见 §4.15）。
 
 ## 1. 通用约定
 
@@ -37,6 +37,7 @@
 | 主数据 | `account` / `asset` / `liability` / `category` / `category_template` / `tag` | 账户、资产、负债、类别、模板、标签 |
 | 事实与审计  | `record` / `ledger_event` / `checkpoint`                                                           | 流水主链、配置事件、固化点                        |
 | 计划与预算  | `plan` / `plan_preset` / `pending` / `budget`                                                      | 长期计划系列头、按期预设、链外待办、预算                 |
+| 账单导入        | `import_batch` / `import_item` / `import_rule`                                                    | 微信 / 支付宝账单导入批次、行去向与去重、映射记忆规则（V6） |
 | 可选投影缓存 | `account_balance_cache`                                                                            | 可重建缓存，V1 可不建                         |
 
 > 明确**不建**：`record_tag` 关联表（`record.tag_snapshots_json` 存快照，筛选时用 SQLite `json_each`；量大再物化读模型）；  
@@ -882,6 +883,61 @@ BEGIN SELECT RAISE(ABORT, 'record is append-only'); END;
 
 - **可重建、非事实源**；V1 可不建，读取时按 checkpoint + 后续流水增量算；若启用只在 checkpoint 刷新时重建，**绝不在记账事务中与流水双写**。
 
+### 4.15 账单导入（V6）`import_batch` / `import_item` / `import_rule`
+
+> 契约见 `docs/api/import.md`。不改 `record`（hash 覆盖全部列）；来源追溯只在本组表，按 `record_logical_id` 关联逻辑单。
+
+**`import_batch`**（一次确认入账 = 一条批次，落在入口账本）
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| `id` | TEXT PK | ULID |
+| `ledger_id` | TEXT NOT NULL | 入口账本（路径账本） |
+| `source` | TEXT NOT NULL | CHECK IN (`wechat`,`alipay`) |
+| `file_name` | TEXT NULL | 上传文件名（≤120） |
+| `period_start` / `period_end` | TEXT NULL | 本批 `business_date` 最小值 / 最大值（`YYYY-MM-DD`） |
+| `total_rows` / `imported_rows` / `skipped_rows` / `duplicate_rows` | INTEGER NOT NULL DEFAULT 0 | 提交总数 / 入账 / 跳过 / 重复（含跨账本） |
+| `actor_user_id` | TEXT NOT NULL | 操作人 |
+| `actor_name_snapshot` | TEXT NOT NULL | 操作人名称快照 |
+| `created_at` | INTEGER NOT NULL | UTC 毫秒 |
+
+索引：`ix_import_batch_ledger(ledger_id, created_at)`。
+
+**`import_item`**（每行账单的最终去向；入账后记逻辑单号，跳过也留痕）
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| `id` | TEXT PK | ULID |
+| `batch_id` | TEXT NOT NULL | 最近一次处理该行的 `import_batch.id` |
+| `ledger_id` | TEXT NOT NULL | 行实际入账/跳过所在账本（可 ≠ 入口账本） |
+| `source` | TEXT NOT NULL | CHECK IN (`wechat`,`alipay`) |
+| `external_key` | TEXT NOT NULL | 去重键：`no:<交易单号>:<o|i|t>` 或 `h:<sha256 前 40 位>` |
+| `external_no` | TEXT NULL | 清洗后的交易单号（退款反查原支出用） |
+| `action` | TEXT NOT NULL | CHECK IN (`expense`,`income`,`transfer`,`refund`,`skip`) |
+| `record_logical_id` | TEXT NULL | 入账行的逻辑单号（跨冲红/更正稳定；skip 行为 NULL） |
+| `business_date` | TEXT NULL | 入账业务日期（skip 行按提交值留痕，可空） |
+| `amount` | INTEGER NULL | 入账金额分（skip 行可空） |
+| `created_at` | INTEGER NOT NULL | 最近更新时间（UTC 毫秒） |
+
+约束：`CHECK ((action='skip' AND record_logical_id IS NULL) OR (action<>'skip' AND record_logical_id IS NOT NULL))`；唯一索引 `ux_import_item_key(ledger_id, source, external_key)`；索引 `ix_import_item_batch(batch_id)`、`ix_import_item_no(ledger_id, source, external_no)`。
+- 已有 `skip` 行再次提交且改为入账 → 原地更新该行（`batch_id` / `action` / `record_logical_id` / `business_date` / `amount` / `created_at`）；已入账行再出现一律计 `duplicate`，不改写。
+- 是否为「已入账」= `action <> 'skip'`；预览时 `skip` 行再出现标 `prevSkipped`（可恢复），其余标 `duplicate`。
+
+**`import_rule`**（导入映射记忆，按账本）
+
+| 列 | 类型 | 说明 |
+|---|---|---|
+| `id` | TEXT PK | ULID |
+| `ledger_id` | TEXT NOT NULL | 账本 |
+| `rule_type` | TEXT NOT NULL | CHECK IN (`account`,`category`,`owner`) |
+| `match_field` | TEXT NOT NULL | CHECK IN (`pay_method`,`keyword`)；`account` ⇒ 必须 `pay_method`；`category` ⇒ 必须 `keyword` |
+| `match_key` | TEXT NOT NULL | 匹配文本（≤64） |
+| `target_id` | TEXT NULL | 账户 id / 类别 id / 成员 userId；`owner` 为 NULL 表示「公共」；其他类型必填 |
+| `created_by_user_id` | TEXT NULL | 创建人 |
+| `created_at` / `updated_at` | INTEGER NOT NULL | UTC 毫秒 |
+
+约束：`CHECK (rule_type <> 'account' OR match_field = 'pay_method')`、`CHECK (rule_type <> 'category' OR match_field = 'keyword')`、`CHECK (rule_type = 'owner' OR target_id IS NOT NULL)`；唯一索引 `ux_import_rule(ledger_id, rule_type, match_field, match_key)`（同键覆盖更新 `target_id`/`updated_at`，保留原 `id`）。
+
 ---
 
 ## 5. 投影与统计口径（全部从链上记录推导）
@@ -972,6 +1028,7 @@ remaining_principal(liability_id) =
 | 建账 | 插 `ledger` → 插 owner `ledger_member`（role_code=`maintainer`）→ 回填 `ledger.owner_member_id` → 从 `ledger_role_template`/`ledger_role_template_permission` 整份拷贝 `ledger_role` + `ledger_role_permission`；写 `ledger_event`（owner 加入）；全同一事务 |
 | 删除账户 | 先校验链投影余额=0，再将 `account.status='deleted'`、`deleted_seq>0`；删除不改已有流水 |
 | 配置变更 | 仅写 `ledger_event`（before/after）；计划层/预算不写事件；平台管理员操作（角色/模板/配置/邀请/用户禁用）写 `sys_admin_log`；账本角色权限格修改写 `ledger_event` |
+| 账单导入提交 | 全批一个事务：逐行按目标账本校验 → `RecordSupport.append` 追加 `normal` 流水（每目标账本共用一个新 `operation_id`，退款延后到第二遍）→ 写 `import_batch` 与 `import_item`（已有 skip 行原地更新）→ `remember` 规则 lenient 保存；任一行失败整批回滚（错误文案带「第 N 行：」）；不改动任何既有流水 |
 
 **权限判定（应用层 `AccessPolicy`）**：
 1. 平台接口：`is_super=1` → 放行；否则 `sys_role_permission` 命中 `scope='system'` 的 perm_code → 放行；否则拒绝（统一 401/403，不复用账本的权限错误码）。

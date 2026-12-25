@@ -20,6 +20,11 @@ spring:
     locations: classpath:db/migration
     baseline-on-migrate: false
     validate-on-migrate: true
+  servlet:
+    multipart:
+      # 账单导入：单文件（zip/csv/xlsx）上限 10MB，整请求 12MB
+      max-file-size: 10MB
+      max-request-size: 12MB
 
 mybatis-plus:
   # Mapper 接口在 io.github.lemnum.finance.infrastructure.persistence.mapper，XML 放 resources/mapper

@@ -24,6 +24,8 @@ mybatis-plus = "3.5.19"
 # GraalVM Native Image 的 Gradle 插件（org.graalvm.buildtools.native），
 # 负责 nativeCompile 任务与 reachability-metadata 仓库接入。
 graalvm-native = "1.1.20"
+# 账单导入：解密微信/支付宝导出的加密 zip（ZipCrypto / AES，纯 Java 无额外传递依赖）
+zip4j = "2.11.5"
 
 # ===== Android =====
 compileSdk = "34"
@@ -93,6 +95,8 @@ flyway-core = { module = "org.flywaydb:flyway-core" }
 spring-boot-flyway = { module = "org.springframework.boot:spring-boot-flyway" }
 # 用例层声明 @Transactional 需要 spring-tx，但不引 JDBC（依赖方向：application 不认识数据库）
 spring-tx = { module = "org.springframework:spring-tx" }
+# 账单导入：解密微信/支付宝导出的加密 zip（ZipCrypto / AES 都支持，纯 Java 无额外依赖）
+zip4j = { module = "net.lingala.zip4j:zip4j", version.ref = "zip4j" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

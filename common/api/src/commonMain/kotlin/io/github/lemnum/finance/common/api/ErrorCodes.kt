@@ -34,6 +34,7 @@ object ErrorCodes {
     const val REQUIRED_SNAPSHOT_MISSING: Int = 1020
     const val INVITE_CHANNEL_INVALID: Int = 1030
     const val CONFIG_KEY_INVALID: Int = 1031
+    const val IMPORT_FILE_INVALID: Int = 1032
 
     // ----- 2xxx · HTTP 401 · 登录与凭证 -----
     const val UNAUTHENTICATED: Int = 2001
