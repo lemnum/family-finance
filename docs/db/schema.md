@@ -2,7 +2,7 @@
 
 > 依据：`../../ai_agents/docs/00-需求梳理-家庭记账V1.md`（V2.1 校订版）  
 > 状态：表设计已落为迁移；本文定义结构与约束，迁移脚本与本文一一对应。  
-> 迁移脚本落点：`server/infrastructure/src/main/resources/db/migration/`（Flyway，只追加不修改）：`V1__init.sql`（全部表/约束/索引/触发器）、`V2__seed_rbac.sql`（RBAC 种子，对应 `seed.sql` 的 INSERT 部分）；`V3`–`V5` 为增量迁移（V5 给 `ledger_invite` 增加 `remark` 列）；`V6__import_bill.sql` 为账单导入三表（`import_batch` / `import_item` / `import_rule`，见 §4.15）；`V7__import_rule_scope.sql` 给 `import_rule` 增加 `scope_user_id` 列并重建唯一索引（规则区分账本共享 / 仅自己）。
+> 迁移脚本落点：`server/infrastructure/src/main/resources/db/migration/`（Flyway，只追加不修改）：`V1__init.sql`（全部表/约束/索引/触发器）、`V2__seed_rbac.sql`（RBAC 种子，对应 `seed.sql` 的 INSERT 部分）；`V3`–`V5` 为增量迁移（V5 给 `ledger_invite` 增加 `remark` 列）；`V6__import_bill.sql` 为账单导入三表（`import_batch` / `import_item` / `import_rule`，见 §4.15）；`V7__import_rule_scope.sql` 给 `import_rule` 增加 `scope_user_id` 列并重建唯一索引（规则区分账本共享 / 仅自己）；`V8__import_skip_rule.sql` 重建 `import_rule` 放行 `rule_type='skip'`（支付方式→默认跳过，`target_id` 为空）。
 
 ## 1. 通用约定
 
@@ -883,7 +883,7 @@ BEGIN SELECT RAISE(ABORT, 'record is append-only'); END;
 
 - **可重建、非事实源**；V1 可不建，读取时按 checkpoint + 后续流水增量算；若启用只在 checkpoint 刷新时重建，**绝不在记账事务中与流水双写**。
 
-### 4.15 账单导入（V6 / V7）`import_batch` / `import_item` / `import_rule`
+### 4.15 账单导入（V6 / V7 / V8）`import_batch` / `import_item` / `import_rule`
 
 > 契约见 `docs/api/import.md`。不改 `record`（hash 覆盖全部列）；来源追溯只在本组表，按 `record_logical_id` 关联逻辑单。
 
@@ -923,22 +923,22 @@ BEGIN SELECT RAISE(ABORT, 'record is append-only'); END;
 - 已有 `skip` 行再次提交且改为入账 → 原地更新该行（`batch_id` / `action` / `record_logical_id` / `business_date` / `amount` / `created_at`）；已入账行再出现一律计 `duplicate`，不改写。
 - 是否为「已入账」= `action <> 'skip'`；预览时 `skip` 行再出现标 `prevSkipped`（可恢复），其余标 `duplicate`。
 
-**`import_rule`**（导入映射记忆，按账本；V7 起可分「账本共享」与「仅自己」）
+**`import_rule`**（导入映射记忆，按账本；V7 起可分「账本共享」与「仅自己」；V8 起支持「默认跳过」规则）
 
 | 列 | 类型 | 说明 |
 |---|---|---|
 | `id` | TEXT PK | ULID |
 | `ledger_id` | TEXT NOT NULL | 账本 |
-| `rule_type` | TEXT NOT NULL | CHECK IN (`account`,`category`,`owner`) |
-| `match_field` | TEXT NOT NULL | CHECK IN (`pay_method`,`keyword`)；`account` ⇒ 必须 `pay_method`；`category` ⇒ 必须 `keyword` |
+| `rule_type` | TEXT NOT NULL | CHECK IN (`account`,`category`,`owner`,`skip`)（V8 重建表放开 `skip`） |
+| `match_field` | TEXT NOT NULL | CHECK IN (`pay_method`,`keyword`)；`account` / `skip` ⇒ 必须 `pay_method`；`category` ⇒ 必须 `keyword` |
 | `match_key` | TEXT NOT NULL | 匹配文本（≤64） |
-| `target_id` | TEXT NULL | 账户 id / 类别 id / 成员 userId；`owner` 为 NULL 表示「公共」；其他类型必填 |
+| `target_id` | TEXT NULL | 账户 id / 类别 id / 成员 userId；`owner` 为 NULL 表示「公共」；`skip` 必须为 NULL；`account` / `category` 必填 |
 | `scope_user_id` | TEXT NOT NULL DEFAULT '' | V7：规则作用域；`''`（空串）= 账本共享（所有成员可见、命中）；非空 = 仅该 userId 可见、命中（须为账本成员）。用空串而非 NULL，使唯一索引对共享规则同样生效 |
 | `created_by_user_id` | TEXT NULL | 创建人（仅审计，不参与可见性；与 `scope_user_id` 分开） |
 | `created_at` / `updated_at` | INTEGER NOT NULL | UTC 毫秒 |
 
-约束：`CHECK (rule_type <> 'account' OR match_field = 'pay_method')`、`CHECK (rule_type <> 'category' OR match_field = 'keyword')`、`CHECK (rule_type = 'owner' OR target_id IS NOT NULL)`；唯一索引 `ux_import_rule(ledger_id, scope_user_id, rule_type, match_field, match_key)`（V7 重建；同账本同作用域同键覆盖更新 `target_id`/`updated_at`，保留原 `id`；同一键可同时存在一条共享规则与各成员各自的私有规则）；索引 `ix_import_rule_scope(ledger_id, scope_user_id)`。
-可见性与优先级：查询 `scope_user_id IN ('', 当前用户)`；同一 `(rule_type, match_field, match_key)` 共享与私有并存时**私有优先**（类别规则同长关键词时私有也先命中）。`V7` 之前的历史规则迁移后 `scope_user_id=''`，即共享。
+约束：`CHECK (rule_type <> 'account' OR match_field = 'pay_method')`、`CHECK (rule_type <> 'category' OR match_field = 'keyword')`、`CHECK (rule_type <> 'skip' OR match_field = 'pay_method')`、`CHECK (rule_type = 'owner' OR rule_type = 'skip' OR target_id IS NOT NULL)`、`CHECK (rule_type <> 'skip' OR target_id IS NULL)`；唯一索引 `ux_import_rule(ledger_id, scope_user_id, rule_type, match_field, match_key)`（V7 重建；同账本同作用域同键覆盖更新 `target_id`/`updated_at`，保留原 `id`；同一键可同时存在一条共享规则与各成员各自的私有规则）；索引 `ix_import_rule_scope(ledger_id, scope_user_id)`。
+可见性与优先级：查询 `scope_user_id IN ('', 当前用户)`；同一 `(rule_type, match_field, match_key)` 共享与私有并存时**私有优先**（类别规则同长关键词时私有也先命中）。`V7` 之前的历史规则迁移后 `scope_user_id=''`，即共享。`skip` 规则（V8，支付方式→默认跳过，`target_id` 为空）命中时预览把该行 `action` 置 `skip` 并加 `ruleSkip` flag，保留原方向建议与 `origAction`，用户可在预览改回入账。
 
 ---
 

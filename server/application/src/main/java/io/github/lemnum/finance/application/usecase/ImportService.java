@@ -34,7 +34,7 @@ public class ImportService {
     static final String ACT_REFUND = "refund";
     static final String ACT_SKIP = "skip";
     private static final Set<String> ACTIONS = Set.of(ACT_EXPENSE, ACT_INCOME, ACT_TRANSFER, ACT_REFUND, ACT_SKIP);
-    private static final Set<String> RULE_TYPES = Set.of("account", "category", "owner");
+    private static final Set<String> RULE_TYPES = Set.of("account", "category", "owner", "skip");
     private static final Set<String> MATCH_FIELDS = Set.of("pay_method", "keyword");
 
     private final AccessService access;
@@ -84,6 +84,7 @@ public class ImportService {
         // 规则（入口账本；共享规则 + 自己的私有规则，同键私有优先）
         Map<String, String> accountRules = new HashMap<>();
         Map<String, String> ownerRules = new HashMap<>();
+        Set<String> skipRules = new HashSet<>();
         List<Map<String, Object>> categoryRules = new ArrayList<>();
         for (Map<String, Object> r : repo.listRules(ledgerId, userId)) {
             String type = Rows.str(r, "rule_type");
@@ -95,6 +96,8 @@ public class ImportService {
                 if (target != null && entry.accountById.containsKey(target)) accountRules.put(mk, target);
             } else if ("owner".equals(type) && "pay_method".equals(field)) {
                 if (target == null || entry.memberName.containsKey(target)) ownerRules.put(mk, target);
+            } else if ("skip".equals(type) && "pay_method".equals(field)) {
+                skipRules.add(mk);
             } else if ("category".equals(type) && "keyword".equals(field)) {
                 categoryRules.add(r);
             }
@@ -183,19 +186,26 @@ public class ImportService {
 
             boolean closed = ImportSupport.isClosedRow(r);
             boolean refund = !closed && ImportSupport.isRefundRow(r);
-            String action;
-            if (closed) action = ACT_SKIP;
-            else if (refund) action = ACT_REFUND;
-            else if ("expense".equals(r.direction)) action = ACT_EXPENSE;
-            else if ("income".equals(r.direction)) action = ACT_INCOME;
-            else action = ACT_TRANSFER;
+            String baseAction;
+            if (closed) baseAction = ACT_SKIP;
+            else if (refund) baseAction = ACT_REFUND;
+            else if ("expense".equals(r.direction)) baseAction = ACT_EXPENSE;
+            else if ("income".equals(r.direction)) baseAction = ACT_INCOME;
+            else baseAction = ACT_TRANSFER;
+            // 已入账 / 本批内重复的行不改判为规则跳过（保持「已入账/重复」语义）
+            boolean dupInBatch = seenKeys.contains(key);
+            Map<String, Object> priorRow = dupInBatch ? null : existingByKey.get(key);
+            boolean alreadyBooked = dupInBatch || (priorRow != null && !ACT_SKIP.equals(Rows.str(priorRow, "action")));
+            // 支付方式命中「默认跳过」规则：保留原方向的建议字段（origAction 等），用户可改回入账
+            boolean skipByRule = !ACT_SKIP.equals(baseAction) && !alreadyBooked && skipRules.contains(pmKey);
+            String action = skipByRule ? ACT_SKIP : baseAction;
 
             if (r.amount == null || r.amount <= 0) issues.add("amount");
             if (r.date == null) issues.add("date");
 
-            if (ACT_SKIP.equals(action)) {
+            if (ACT_SKIP.equals(baseAction)) {
                 flags.add("closed");
-            } else if (ACT_REFUND.equals(action)) {
+            } else if (ACT_REFUND.equals(baseAction)) {
                 String no = ImportSupport.cleanNo(r.orderNo);
                 String origKey = null;
                 if (!no.isEmpty()) {
@@ -215,7 +225,7 @@ public class ImportService {
                 item.put("ownerUserId", ownerId);
                 item.put("ownerName", ownerName);
 
-                if (ACT_EXPENSE.equals(action)) {
+                if (ACT_EXPENSE.equals(baseAction)) {
                     String from = suggestAccount(entry, pmKey, accountRules);
                     item.put("fromAccountId", from);
                     if (from == null) issues.add("fromAccount");
@@ -223,11 +233,11 @@ public class ImportService {
                     item.put("categoryId", cat);
                     item.put("categoryName", entry.leafPath(cat));
                     if (cat == null) issues.add("category");
-                    if (r.date != null && r.date.compareTo(today) <= 0 && issues.isEmpty()) {
+                    if (!skipByRule && r.date != null && r.date.compareTo(today) <= 0 && issues.isEmpty()) {
                         String no = ImportSupport.cleanNo(r.orderNo);
                         if (!no.isEmpty()) batchExpenseByNo.putIfAbsent(no, key);
                     }
-                } else if (ACT_INCOME.equals(action)) {
+                } else if (ACT_INCOME.equals(baseAction)) {
                     String to = suggestAccount(entry, pmKey, accountRules);
                     item.put("toAccountId", to);
                     if (to == null) issues.add("toAccount");
@@ -255,19 +265,23 @@ public class ImportService {
                 if (r.date.compareTo(today) > 0) issues.add("future");
             }
 
-            if (seenKeys.contains(key)) {
+            if (skipByRule) {
+                // 规则跳过只看金额/日期类问题，不因缺账户/类别被判「有问题」
+                issues.removeIf(x -> !"amount".equals(x) && !"date".equals(x));
+                flags.add("ruleSkip");
+            }
+
+            if (dupInBatch) {
                 flags.add("duplicate");
-            } else {
-                Map<String, Object> prior = existingByKey.get(key);
-                if (prior != null) {
-                    if (ACT_SKIP.equals(Rows.str(prior, "action"))) flags.add("prevSkipped");
-                    else flags.add("duplicate");
-                }
+            } else if (priorRow != null) {
+                if (ACT_SKIP.equals(Rows.str(priorRow, "action"))) flags.add("prevSkipped");
+                else flags.add("duplicate");
             }
             seenKeys.add(key);
-            if (!ACT_REFUND.equals(action) && ImportSupport.hasRefundStatus(r)) flags.add("refundedHint");
+            if (!ACT_REFUND.equals(baseAction) && ImportSupport.hasRefundStatus(r)) flags.add("refundedHint");
 
             item.put("action", action);
+            item.put("origAction", baseAction);
             item.put("issues", issues);
             item.put("flags", flags);
             item.put("included", issues.isEmpty() && !flags.contains("duplicate") && !flags.contains("prevSkipped")
@@ -549,6 +563,9 @@ public class ImportService {
         if ("category".equals(ruleType) && !"keyword".equals(matchField)) {
             throw ApiException.of(1005, "类别规则须按关键词匹配");
         }
+        if ("skip".equals(ruleType) && !"pay_method".equals(matchField)) {
+            throw ApiException.of(1005, "跳过规则须按支付方式匹配");
+        }
         if (matchKey == null) throw ApiException.of(1001, "matchKey 不能为空");
         Core.checkLen(matchKey, 64, "matchKey");
         matchKey = matchKey.trim();
@@ -566,6 +583,8 @@ public class ImportService {
         } else if ("category".equals(ruleType)) {
             if (targetId == null) throw ApiException.of(1001, "targetId 不能为空");
             lookupCategory(ledgerId, targetId);
+        } else if ("skip".equals(ruleType)) {
+            if (targetId != null) throw ApiException.of(1005, "跳过规则不接受 targetId");
         } else if (targetId != null) {
             lookupMember(ledgerId, targetId);
         }

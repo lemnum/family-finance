@@ -65,7 +65,7 @@
       "fromAccountId": "01J...", "toAccountId": null,
       "ownerUserId": "01J...", "ownerName": "小明",
       "remark": "订单A", "refundOfKey": null,
-      "action": "expense", "issues": [], "flags": [], "included": true
+      "action": "expense", "origAction": "expense", "issues": [], "flags": [], "included": true
     }
   ]
 }
@@ -74,10 +74,11 @@
 - `targets`：入口账本 + 当前用户有 `record.write` 且 `status='active'` 的其他账本（`isEntry` 标入口）；`accounts` 仅 `active`；`members` 为 active 成员；`categories` 仅**末级**类别（`path` 为「父/子」全路径）。
 - `payMethods`：账单里出现的支付方式聚合（按首次出现顺序；`key` 为空串表示未注明，`label` 展示用）；`accountId` 是建议映射账户，映射区可整体改并「记住」（写入 `import_rule`，可选 `scope=private` 仅自己可用）。
 - 规则作用域：预览只套用**入口账本的共享规则（`scope=shared`）+ 当前用户自己的私有规则（`scope=private`）**；同一 `(ruleType, matchField, matchKey)` 两者并存时**私有优先**；其他成员的私有规则不可见也不生效。
+- `skip` 规则（支付方式→默认跳过）：命中的行 `action='skip'`（`included=false`）并带 `ruleSkip` flag，不因缺账户/类别记入 `issues`/`blocked`；该行仍保留按原方向算出的建议字段与 `origAction`（如 `expense`），客户端可改回入账。
 - `stats`：`included` 计入行数；`blocked` = 有 `issues` 的行数；`duplicate` = 带 `duplicate` flag 的行数；`expenseCount/incomeCount/transferCount/refundCount` 只统计 `included=true` 的行，`expenseTotal/incomeTotal` 为其金额合计（分）；`skipCount` 为 `action='skip'` 的行数。
 - 预览**不写任何表**：草稿（含用户后续编辑）由客户端持有，提交时整批上传。
 
-**行字段 `action`**：`expense` / `income` / `transfer` / `refund` / `skip`。
+**行字段 `action`**：`expense` / `income` / `transfer` / `refund` / `skip`；**`origAction`**：该行未被跳过规则 / 关闭行改写前的方向（普通行与 `action` 相同；关闭行为 `skip`；`skip` 规则命中行为原方向，用于改回入账）。
 **行 `issues`（阻断项，任一存在则 `included=false`）**：
 
 | issue | 含义 | 解决 |
@@ -98,6 +99,7 @@
 | `duplicate` | 本批内重复键，或该账本该来源已入账（`import_item` 存在且非 skip） |
 | `prevSkipped` | 该账本该来源上次提交时被忽略（`import_item.action='skip'`），可重新勾选入账（提交会更新该 `import_item`） |
 | `closed` | 关闭 / 失败行（`action='skip'`） |
+| `ruleSkip` | 命中「支付方式→默认跳过」规则（`action='skip'`；改回入账后不再保留，改回跳过时恢复） |
 | `refundedHint` | 状态文本含「已全额退款」等，提示可能有对应退款行（非退款行本身） |
 
 - `included = issues 为空 && !duplicate && !prevSkipped && action != 'skip'`（预览初始判定；客户端可按用户编辑重算）。
@@ -109,6 +111,7 @@
 | 账户（`fromAccountId` 支出/转账，`toAccountId` 收入） | ① `account` 规则（`pay_method` 精确等于 `payMethod`）② 支付方式尾号 4 位匹配账户 `tailNo` ③ 去 `(xxxx)` 后与账户名精确 ④ 去 `(xxxx)` 后与账户名互相包含（去空格后的规范化） |
 | 转账 `toAccountId` | 在 `counterparty/goods/platformType/remark` 文本中出现的另一个账户名（规范化后最长匹配，不能等于 `fromAccountId`） |
 | 类别（支出 / 收入） | ① `category` 规则（`keyword` 为对应文本字段包含关系，按 `matchKey` 长度降序优先、等长时私有规则先于共享规则；方向须与行一致）② 支付宝 `交易分类` 平台分类名等于某末级类别名 ③ `goods` 包含某末级类别名（最长优先）；支出与收入分别只在对应方向末级里找 |
+| 初始 `action` | 关闭 / 失败行 → `skip`；命中 `skip` 规则（`pay_method` 精确等于 `payMethod`，共享或自己的私有）→ `skip` + `ruleSkip`；退款行 → `refund`；其余按 `收/支` → `expense` / `income` / `transfer` |
 | 归属人 `ownerUserId` | `owner` 规则（`pay_method` 精确）→ 命中且 `targetId=null` 表示公共；否则默认当前导入人 |
 | `remark` | `goods` 优先，否则 `counterparty`，否则 `platformType`；截断 200 字 |
 | 退款行 | 类别 / 归属人 / 入账账户留空 = 入账时继承原单；`refundOfKey` 为原支出行的 `externalKey` |
@@ -158,7 +161,7 @@
 | `items[].ownerUserId` | 可空 = 公共；须目标账本 active 成员（`1006`）；退款缺省继承原单 |
 | `items[].remark` | ≤200（`1004`） |
 | `items[].refundOfKey` | `refund` 必填：原支出的 `externalKey`（优先本批已入账的支出，其次该账本该来源已导入且未 skip 的支出；找不到 `1010`） |
-| `remember[]` | 可选，规则字段同 §4（`ledgerId` 可空 = 入口账本；`scope` 缺省 `shared`，`private` 仅保存人自己可见可用）；**宽松模式**：非法条目（含 `scope` 非法）静默忽略，不影响已入账 |
+| `remember[]` | 可选，规则字段同 §4（`ledgerId` 可空 = 入口账本；`scope` 缺省 `shared`，`private` 仅保存人自己可见可用；支持 `account` / `category` / `owner` / `skip`，`skip` 不带 `targetId`）；**宽松模式**：非法条目（含 `scope` 非法）静默忽略，不影响已入账 |
 
 - 行为（单事务）：
   1. 逐行按 `ledgerId + "|" + externalKey` 去重：批内重复、或目标账本该来源已有非 skip 的 `import_item` → 不计入也不报错，计 `duplicate`（**即使该行 `action=skip`**，已入账行再次提交仍按重复计，不会被改写）。
@@ -194,7 +197,7 @@
 
 - **可见范围**：共享规则（`scope=shared`）+ 当前用户自己的私有规则（`scope=private`）；其他成员保存的私有规则既不返回，也不参与预览建议。
 - `scope`：`shared` = 账本共享（所有成员可见、命中）；`private` = 仅保存人自己可见、命中。
-- `ruleType`：`account`（支付方式→账户）/ `category`（关键词→类别）/ `owner`（支付方式→归属人，`targetId=null` 表示「公共」，`targetName=null`）。
+- `ruleType`：`account`（支付方式→账户）/ `category`（关键词→类别）/ `owner`（支付方式→归属人，`targetId=null` 表示「公共」，`targetName=null`）/ `skip`（支付方式→默认跳过，`targetId=null`、`targetName=null`，命中行预览时默认 `action='skip'`，可改回入账）。
 - `targetName` 取当前值快照；目标被删/停用时为 `null`（规则保留但不再生效）。
 - 错误：`4001` 非成员。
 
@@ -205,6 +208,7 @@
   - `ruleType=account` ⇒ `matchField` 必须 `pay_method`，`targetId` 必填且为 active 账户（`1001`/`1006`）；
   - `ruleType=category` ⇒ `matchField` 必须 `keyword`，`targetId` 必填且为末级类别（`1001`/`1006`）；
   - `ruleType=owner` ⇒ `matchField` 可 `pay_method`，`targetId` 可空（公共）或 active 成员 userId；
+  - `ruleType=skip` ⇒ `matchField` 必须 `pay_method`，`targetId` 必须为空（`1005`；命中行预览默认跳过，可改回入账）；
   - `matchKey` 必填、trim 后非空、≤64 字（`1001`/`1004`）；
   - `scope` 可空（缺省 `shared`）：`shared` 账本共享；`private` 仅保存人自己可见、命中，保存人须有 `record.write`；其他值 `1005`。
 - 唯一键 `(ledgerId, scopeUserId, ruleType, matchField, matchKey)`（`scopeUserId` 空串 = 共享）：**同键同作用域覆盖**（更新 `targetId` / `updatedAt`，不新增行，保留原 `id`）；同一键可同时有一条共享规则与各成员各自的私有规则。
@@ -230,5 +234,5 @@
 | 退款行反查原单 | 只认同一账本、同一来源、`external_no` 相等的已导入支出；跨月退款（原单在更早月份已导入）靠 `import_item` 的 `external_no` 索引命中；原单在本批内则靠批内映射 |
 | 已入账行不重复 | `import_item` 唯一 `(ledger_id, source, external_key)`；已入账行再次提交计 `duplicate` 并跳过 |
 | 改目标账本 | 客户端做同名重映射（类别/账户按 `name` 或 `path` 匹配到目标账本的同名项，匹配不到则置空让用户选）；服务端只按提交值校验 |
-| 记忆规则 | `import_rule` 仅在预览时作用于**入口账本**；范围为「账本共享 + 自己的私有」，同键私有优先；改到其他账本的行由客户端在切换时重算/提示 |
+| 记忆规则 | `import_rule` 仅在预览时作用于**入口账本**；范围为「账本共享 + 自己的私有」，同键私有优先；`skip` 规则把命中支付方式的行默认置为跳过（用户仍可在预览改回入账）；改到其他账本的行由客户端在切换时重算/提示 |
 | 账单样例 / 格式变动 | 微信新版若导出 xlsx（含说明行）也支持；支付宝旧版 GBK CSV 支持；旧版 `.xls` 不支持 |

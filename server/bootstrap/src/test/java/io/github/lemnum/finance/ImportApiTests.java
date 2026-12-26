@@ -494,4 +494,141 @@ class ImportApiTests extends ApiTestSupport {
         assertThat(rulesB2).anyMatch(r -> "现金".equals(r.get("matchKey")) && "private".equals(r.get("scope"))
                 && accCash.equals(r.get("targetId")));
     }
+
+    @Test
+    void skipRuleByPayMethodDefaultsToSkipAndCanRestore() {
+        AdminSession admin = createAdmin("importadm4");
+        String token = admin.token();
+        String lid = createLedger(token, "跳过规则之家", null);
+
+        String accChange = createAccount(token, lid, "零钱", "third_party", null);
+        String accBank = createAccount(token, lid, "招商银行", "bank", "1234");
+        String catRoot = createCategory(token, lid, "expense", null, "餐饮");
+        String catWaimai = createCategory(token, lid, "expense", catRoot, "外卖");
+
+        // 校验：skip 规则只能按支付方式匹配、不接受 targetId
+        fail("POST", "/api/ledgers/" + lid + "/import-rules",
+                body("ruleType", "skip", "matchField", "keyword", "matchKey", "零钱"), token, 400, 1005);
+        fail("POST", "/api/ledgers/" + lid + "/import-rules",
+                body("ruleType", "skip", "matchField", "pay_method", "matchKey", "零钱", "targetId", accChange),
+                token, 400, 1005);
+
+        // 保存 skip 规则：零钱 → 默认跳过（共享）；同键覆盖不新增
+        Map<String, Object> rule = okMap("POST", "/api/ledgers/" + lid + "/import-rules",
+                body("ruleType", "skip", "matchField", "pay_method", "matchKey", "零钱"), token);
+        assertThat(str(rule.get("ruleType"))).isEqualTo("skip");
+        assertThat(rule.get("targetId")).isNull();
+        assertThat(str(rule.get("scope"))).isEqualTo("shared");
+        String ruleId = str(rule.get("id"));
+        okMap("POST", "/api/ledgers/" + lid + "/import-rules",
+                body("ruleType", "skip", "matchField", "pay_method", "matchKey", "零钱", "scope", "shared"), token);
+        assertThat(okList("GET", "/api/ledgers/" + lid + "/import-rules", null, token)).hasSize(1);
+
+        // 类别 / 账户映射便于验证恢复入账后能直接记入
+        okMap("POST", "/api/ledgers/" + lid + "/import-rules",
+                body("ruleType", "category", "matchField", "keyword", "matchKey", "美团", "targetId", catWaimai), token);
+        okMap("POST", "/api/ledgers/" + lid + "/import-rules",
+                body("ruleType", "account", "matchField", "pay_method", "matchKey", "招商银行(1234)", "targetId", accBank),
+                token);
+
+        byte[] csv = wechatCsv(
+                today + " 12:30:45,商户消费,美团,订单A,支出,¥38.50,零钱,支付成功,8200001,M401,",
+                today + " 10:00:00,商户消费,美团,订单B,支出,¥25.00,招商银行(1234),支付成功,8200002,M402,");
+        Resp pv = multipartPreview(token, lid, "wechat", null, "bill.csv", csv);
+        assertThat(pv.status()).as(pv.message()).isEqualTo(200);
+        Map<String, Object> data = map(pv.data());
+        List<Map<String, Object>> items = mapList(data.get("items"));
+        Map<String, Object> r1 = itemByKey(items, "8200001");
+        Map<String, Object> r2 = itemByKey(items, "8200002");
+
+        // 规则命中：默认跳过、带 ruleSkip、不记问题，保留原方向建议（改回入账可用）
+        assertThat(str(r1.get("action"))).isEqualTo("skip");
+        assertThat(str(r1.get("origAction"))).isEqualTo("expense");
+        assertThat(values(r1.get("flags"))).contains("ruleSkip");
+        assertThat(values(r1.get("issues"))).isEmpty();
+        assertThat(r1.get("included")).isEqualTo(false);
+        assertThat(str(r1.get("categoryId"))).isEqualTo(catWaimai);
+        assertThat(str(r1.get("fromAccountId"))).isEqualTo(accChange);
+        // 未命中：正常支出
+        assertThat(str(r2.get("action"))).isEqualTo("expense");
+        assertThat(str(r2.get("origAction"))).isEqualTo("expense");
+        assertThat(values(r2.get("flags"))).doesNotContain("ruleSkip");
+        assertThat(r2.get("included")).isEqualTo(true);
+        Map<String, Object> stats = map(data.get("stats"));
+        assertThat(num(stats.get("included"))).isEqualTo(1);
+        assertThat(num(stats.get("skipCount"))).isEqualTo(1);
+        assertThat(num(stats.get("blocked"))).isEqualTo(0);
+
+        // 改回入账：按预览保留的建议字段以 expense 提交
+        Map<String, Object> ci1 = new LinkedHashMap<>();
+        ci1.put("ledgerId", lid);
+        ci1.put("externalKey", r1.get("externalKey"));
+        ci1.put("externalNo", r1.get("externalNo"));
+        ci1.put("action", "expense");
+        ci1.put("date", r1.get("date"));
+        ci1.put("amount", r1.get("amount"));
+        ci1.put("categoryId", r1.get("categoryId"));
+        ci1.put("fromAccountId", r1.get("fromAccountId"));
+        ci1.put("ownerUserId", r1.get("ownerUserId"));
+        Map<String, Object> ci2 = new LinkedHashMap<>();
+        ci2.put("ledgerId", lid);
+        ci2.put("externalKey", r2.get("externalKey"));
+        ci2.put("externalNo", r2.get("externalNo"));
+        ci2.put("action", "expense");
+        ci2.put("date", r2.get("date"));
+        ci2.put("amount", r2.get("amount"));
+        ci2.put("categoryId", r2.get("categoryId"));
+        ci2.put("fromAccountId", r2.get("fromAccountId"));
+        ci2.put("ownerUserId", r2.get("ownerUserId"));
+        Map<String, Object> res = okMap("POST", "/api/ledgers/" + lid + "/imports",
+                body("source", "wechat", "items", List.of(ci1, ci2)), token);
+        assertThat(num(res.get("imported"))).isEqualTo(2);
+        assertThat(num(res.get("skipped"))).isEqualTo(0);
+        List<Map<String, Object>> recs = mapList(okMap("GET", "/api/ledgers/" + lid + "/records?size=50", null, token)
+                .get("items"));
+        assertThat(recs).hasSize(2);
+        assertThat(num(findByName(okList("GET", "/api/ledgers/" + lid + "/accounts", null, token), "零钱")
+                .get("balance"))).isEqualTo(-3850);
+
+        // 再次预览同一文件：已入账行按重复处理，不再叠加 ruleSkip
+        Resp pv2 = multipartPreview(token, lid, "wechat", null, "bill.csv", csv);
+        assertThat(pv2.status()).as(pv2.message()).isEqualTo(200);
+        Map<String, Object> r1b = itemByKey(mapList(map(pv2.data()).get("items")), "8200001");
+        assertThat(values(r1b.get("flags"))).contains("duplicate").doesNotContain("ruleSkip");
+        assertThat(str(r1b.get("action"))).isEqualTo("expense");
+        assertThat(r1b.get("included")).isEqualTo(false);
+
+        // 新增零钱支出按 skip 提交：留痕不入账；再次预览同笔带 prevSkipped + ruleSkip
+        byte[] csv2 = wechatCsv(today + " 15:00:00,商户消费,美团,订单C,支出,¥12.00,零钱,支付成功,8200003,M403,");
+        Resp pv3 = multipartPreview(token, lid, "wechat", null, "bill2.csv", csv2);
+        assertThat(pv3.status()).as(pv3.message()).isEqualTo(200);
+        Map<String, Object> r3 = mapList(map(pv3.data()).get("items")).get(0);
+        assertThat(str(r3.get("action"))).isEqualTo("skip");
+        Map<String, Object> ci3 = new LinkedHashMap<>();
+        ci3.put("ledgerId", lid);
+        ci3.put("externalKey", r3.get("externalKey"));
+        ci3.put("externalNo", r3.get("externalNo"));
+        ci3.put("action", r3.get("action"));
+        ci3.put("date", r3.get("date"));
+        ci3.put("amount", r3.get("amount"));
+        Map<String, Object> res3 = okMap("POST", "/api/ledgers/" + lid + "/imports",
+                body("source", "wechat", "items", List.of(ci3)), token);
+        assertThat(num(res3.get("skipped"))).isEqualTo(1);
+        assertThat(num(res3.get("imported"))).isEqualTo(0);
+        assertThat(mapList(okMap("GET", "/api/ledgers/" + lid + "/records?size=50", null, token).get("items")))
+                .hasSize(2);
+        Resp pv4 = multipartPreview(token, lid, "wechat", null, "bill2.csv", csv2);
+        assertThat(pv4.status()).as(pv4.message()).isEqualTo(200);
+        Map<String, Object> r3b = mapList(map(pv4.data()).get("items")).get(0);
+        assertThat(values(r3b.get("flags"))).contains("prevSkipped", "ruleSkip");
+
+        // 删除 skip 规则后，零钱新行恢复为正常支出
+        okEmpty("DELETE", "/api/ledgers/" + lid + "/import-rules/" + ruleId, null, token);
+        byte[] csv3 = wechatCsv(today + " 16:00:00,商户消费,美团,订单D,支出,¥9.00,零钱,支付成功,8200004,M404,");
+        Resp pv5 = multipartPreview(token, lid, "wechat", null, "bill3.csv", csv3);
+        assertThat(pv5.status()).as(pv5.message()).isEqualTo(200);
+        Map<String, Object> r4 = mapList(map(pv5.data()).get("items")).get(0);
+        assertThat(str(r4.get("action"))).isEqualTo("expense");
+        assertThat(r4.get("included")).isEqualTo(true);
+    }
 }
